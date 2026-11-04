@@ -1,0 +1,211 @@
+/**
+ * Tool declarations; `BiliVideoProWorld.tools()` binds the handlers. Every tool acts on the
+ * visible browser window: the audience sees the same page the receipts describe.
+ */
+import type { ToolDef } from 'cortico/core/types.ts';
+
+type Decl = Omit<ToolDef, 'handler'>;
+
+export const BILI_VIDEO_PRO_TOOL_DECLS: readonly Decl[] = [
+  {
+    name: 'bvp_watch_now',
+    description: '自己看一个视频，不开浏览器窗口。',
+    tags: ['act'],
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        mode: { type: 'string', enum: ['text', 'frames'], description: 'text=纯文字省 token，frames=带画面；省略按配置' },
+        frames: { type: 'integer', minimum: 1, description: '这次几张，受配置上限' },
+        bvid: { type: 'string', description: '直接看这条 BV 号' },
+        keyword: { type: 'string', description: '按此词搜索' },
+        fromSec: { type: 'number', minimum: 0, description: '起始秒，仅 frames 生效' },
+        toSec: { type: 'number', minimum: 0, description: '结束秒，省略到片尾' },
+        cells: { type: 'integer', minimum: 1, maximum: 9, description: '抽几格，默认 3' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'bvp_share',
+    description: '分享给主人：发评论、桌面提示；别每条都分享。',
+    tags: ['speak'],
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        bvid: { type: 'string', description: '要分享的 BV 号' },
+        text: { type: 'string', description: '评论正文，一两句口语，别带链接' },
+        image: { type: 'string', description: '附图绝对路径，只一张' },
+        mention: { type: 'boolean', description: '评论是否 @ 主人，默认 false' },
+        comment: { type: 'boolean', description: '是否发评论，默认 true' },
+        tell: { type: 'boolean', description: '是否桌面提示，默认 true' },
+      },
+      required: ['bvid', 'text'],
+    },
+  },
+  {
+    name: 'bvp_browser',
+    tags: ['act'],
+    description: '开关观众看到的 B 站窗口；开关时推事件。',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: ['open', 'close'] } }, required: ['action'] },
+  },
+  {
+    name: 'bvp_open',
+    tags: ['act'],
+    description: '打开页面，不自动播放；回执带标题、UP 主、时长、字幕。',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'BV 号、网址或上次列表序号，省略回首页' },
+        p: { type: 'integer', minimum: 1, description: '分 P 序号，默认 1' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'bvp_play',
+    tags: ['act'],
+    description: '播放并网页全屏；之后按间隔收到观察帧（画面+字幕+弹幕）。',
+    parameters: { type: 'object', properties: { fromSec: { type: 'number', minimum: 0, description: '从此秒开始，省略则当前位置' } }, required: [] },
+  },
+  {
+    name: 'bvp_pause',
+    tags: ['act'],
+    description: '暂停；观察帧停止，画面停住。',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'bvp_seek',
+    tags: ['act'],
+    description: '跳到某秒（绝对或相对），继续播放。',
+    parameters: {
+      type: 'object',
+      properties: {
+        toSec: { type: 'number', minimum: 0, description: '绝对位置，秒' },
+        bySec: { type: 'number', description: '相对秒数，负数往回' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'bvp_look',
+    tags: ['read', 'snapshot'],
+    description: '取当前帧大图，可放大区域；给 fromSec/toSec 只抽那段，不影响播放。',
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number', minimum: 0, maximum: 1, description: '左上角 x，0–1 比例' },
+        y: { type: 'number', minimum: 0, maximum: 1, description: '左上角 y，0–1 比例' },
+        width: { type: 'number', minimum: 0.05, maximum: 1, description: '区域宽，0–1 比例' },
+        height: { type: 'number', minimum: 0.05, maximum: 1, description: '区域高，0–1 比例' },
+        fromSec: { type: 'number', minimum: 0, description: '起始秒' },
+        toSec: { type: 'number', minimum: 0, description: '结束秒，省略到片尾' },
+        cells: { type: 'integer', minimum: 1, maximum: 9, description: '抽几格，默认 3' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'bvp_quality',
+    tags: ['act', 'read'],
+    description: '看或改画质：省略列档位，给 level 则切换；卡顿降档。',
+    parameters: { type: 'object', properties: { level: { type: 'string', description: '档位名片段如 720P；省略只看' } }, required: [] },
+  },
+  {
+    name: 'bvp_exit',
+    tags: ['act'],
+    description: '退网页全屏并暂停，回到浏览状态。',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'bvp_search',
+    tags: ['act', 'read'],
+    description: '搜 B 站视频，回执编号列表；bvp_open 按编号打开。',
+    parameters: {
+      type: 'object',
+      properties: {
+        keyword: { type: 'string', description: '搜索词' },
+        page: { type: 'integer', minimum: 1, description: '第几页，默认 1' },
+      },
+      required: ['keyword'],
+    },
+  },
+  {
+    name: 'bvp_related',
+    tags: ['read'],
+    description: '相关推荐编号；bvp_open 按编号打开。窗口没开时只调接口，不弹窗口。',
+    parameters: {
+      type: 'object',
+      properties: {
+        bvid: { type: 'string', description: '哪个视频的相关推荐（不给就用当前打开的那条）' },
+        open: { type: 'boolean', description: '要不要真的打开窗口（默认 false）' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'bvp_comments',
+    tags: ['act', 'read'],
+    description: '滚到评论区读已加载评论，热评在前，含楼主、点赞、正文。',
+    parameters: { type: 'object', properties: { count: { type: 'integer', minimum: 1, maximum: 50, description: '最多几条，默认 15' } }, required: [] },
+  },
+  {
+    name: 'bvp_scroll',
+    tags: ['act'],
+    description: '滚页面，单位屏，正数向下。',
+    parameters: { type: 'object', properties: { screens: { type: 'number', minimum: -10, maximum: 10, description: '几屏，默认 1' } }, required: [] },
+  },
+  {
+    name: 'bvp_snapshot',
+    tags: ['read', 'snapshot'],
+    description: '截当前窗口，带网址和标题。',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'bvp_read_page',
+    tags: ['read'],
+    description: '读网页正文（含标题、最终地址），可带图（≤3 张）和视频封面，视频不下载；先后台读不开窗，被登录/验证拦住时窗口开着才用临时页签，失败则推 read-page 事件请主人登录。只读公网 http/https。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        url: { type: 'string', description: '完整网址，须带 http:// 或 https://' },
+        maxChars: { type: 'integer', minimum: 200, maximum: 30000, description: '正文最多多少字，默认按配置（8000），上限 30000' },
+        asLogin: { type: 'boolean', description: '本次一开始就带该站 cookie 读（必要时开窗），覆盖配置；不传则先匿名后台读' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'bvp_dm',
+    tags: ['read', 'write'],
+    description:
+      'B 站私信：action=list 看谁发过私信（带未读）；action=read + talkerId 读这段对话；'
+      + 'action=send + talkerId + text 回一条。**不用开浏览器窗口**，后台走接口；看到私信自己看、自己回，不用人转。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['list', 'read', 'send'], description: '缺省 list' },
+        talkerId: { type: 'integer', minimum: 1, description: '对方 UID（list 里回执会写）' },
+        text: { type: 'string', maxLength: 300, description: '回复正文（action=send 时必填，≤300 字）' },
+        max: { type: 'integer', minimum: 1, maximum: 20, description: 'list/read 最多几条，默认 5 / 20' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'bvp_inbox',
+    tags: ['read'],
+    description: '读「回复我的」：评论、@、点赞，带未读数；需登录，不开窗也能读。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        max: { type: 'integer', minimum: 1, maximum: 30, description: '最多几条，默认 10' },
+      },
+      required: [],
+    },
+  },
+];

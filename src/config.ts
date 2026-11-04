@@ -1,0 +1,403 @@
+/** Config section `worlds.bili-video-pro`, defaults and the WebUI config group. */
+import type { ConfigGroup } from 'cortico/core/config-schema.ts';
+import type { WorldSection } from 'cortico/world.ts';
+
+export const BILI_VIDEO_PRO_ID = 'bili-video-pro';
+
+export interface BiliVideoProConfigSection extends WorldSection {
+  browser: {
+    /** Empty: the first Chrome or Edge found in the usual install places. */
+    executableFile: string;
+    /** The launched browser's profile directory. Empty: `bili-video-pro/browser` in the data directory. */
+    profileDir: string;
+    /** Attach to a browser already started with --remote-debugging-port instead of launching one. */
+    cdpUrl: string;
+    windowWidth: number;
+    windowHeight: number;
+    /** Window position on launch; both 0 leaves it where the browser opens. */
+    windowLeft: number;
+    windowTop: number;
+    /**
+     * Host that media segment requests to `upos-*.bilivideo.com` are redirected to, e.g.
+     * `upos-hz-mirrorakam.akamaized.net` outside China. Empty: the player's own choice.
+     */
+    uposHost: string;
+  };
+  playback: {
+    /** Playback not advancing this long while not paused is reported as a stall. */
+    stallSec: number;
+  };
+  observe: {
+    /** Shortest gap between two observation frames; a longer model round stretches it. */
+    minIntervalSec: number;
+    /** Frames per second of video the observation aims for; the grid grows with the gap. */
+    frameDensity: number;
+    /** Grid cap, 1–9. */
+    maxFrames: number;
+    cellWidth: number;
+    cellHeight: number;
+    /** Frames sampled from the player per second, the pool the observation picks from. */
+    captureFps: number;
+    /** Geometric ratio of sampling positions measured back from the newest frame. */
+    ratio: number;
+    /** dHash Hamming distance under which two frames count as the same picture. */
+    dedupeHamming: number;
+    /** Mean absolute luma difference (0–255) between successive samples that counts as a cut. */
+    cutThreshold: number;
+    /** Mean luma (0–255) under which a sample counts as black. */
+    blackLuma: number;
+    /** JPEG quality 0–1 of frames and grids. */
+    jpegQuality: number;
+  };
+  /** The video's own danmaku, loaded from its history as the player does. */
+  danmaku: {
+    enabled: boolean;
+    /** Lines quoted per observation; the rest is counted. */
+    maxPerScene: number;
+  };
+  subtitle: {
+    enabled: boolean;
+  };
+  /** 公共：三个场景都生效。 */
+  common: {
+    /** 两次看之间至少隔多久（分钟），算的是「任何一次自己看」。 */
+    minGapMinutes: number;
+    /** 只看不超过这么多分钟的视频；0 = 不限制。 */
+    maxVideoMinutes: number;
+    /** ffmpeg 可执行文件路径；留空按常见路径和 PATH 找。只给「自己看·有画面」抽帧用。 */
+    ffmpegPath: string;
+  };
+  /** 自己看·只看文字。 */
+  selfText: {
+    enabled: boolean;
+    everyMinutes: number;
+    /** 每天最少看几次；0 = 不强制。 */
+    dailyMin: number;
+    /** 每天最多看几次；0 = 不限制。 */
+    dailyMax: number;
+    topics: string;
+  };
+  /** 自己看·连画面一起看。 */
+  selfFrames: {
+    enabled: boolean;
+    everyMinutes: number;
+    dailyMin: number;
+    dailyMax: number;
+    topics: string;
+    /** 由桌宠自己决定一次看几帧；关掉就固定按下面的密度算。 */
+    autoFrameCount: boolean;
+    /** 不自动时按这个密度抽：每秒几帧。 */
+    framesPerSecond: number;
+    /** 自动时按这个速率封顶：每秒最多几帧。 */
+    maxFramesPerSecond: number;
+    /** 单次最多几张（硬顶，和速率取小值）。 */
+    maxFramesPerWatch: number;
+    /** 抽帧高度（p）：默认 480（小汐看着最舒服）；360 省 token，720 更贵。 */
+    frameHeight: number;
+  };
+  /** 特别关注的主人：发现有意思的视频可以分享给他。 */
+  owner: {
+    /** 主人的 B 站 UID；填了才能 @ 他。 */
+    uid: string;
+  };
+  /** 分享与评论。 */
+  share: {
+    /** 允许桌宠在觉得有意思时分享/评论。 */
+    enabled: boolean;
+    /** 每天最多评论几次（0=不限）。 */
+    dailyComments: number;
+    /** 分享时是否在评论里 @ 主人。 */
+    mentionOwner: boolean;
+  };
+  /** 读任意网页：先在后台用 HTTP 读，读不了才考虑浏览器。 */
+  readPage: {
+    /** 允许在这个窗口里临时打开的站（逗号分隔，用来登录）；不填就只有 bilibili。 */
+    loginDomains: string;
+    /** 从浏览器回收 cookie 供后台读使用（默认开）。 */
+    harvestCookies: boolean;
+    /** 关掉后 bvp_read_page 直接拒绝。 */
+    enabled: boolean;
+    /** 正文最多保留多少字。 */
+    maxChars: number;
+    /** 一次读取（含跳转、渲染）最多等多久。 */
+    timeoutMs: number;
+    /** 一开始就带这只浏览器里登录的 cookie 读（默认关）；被登录拦住时程序也会自动再试一次。 */
+    useLogin: boolean;
+    /** 读网页时顺便把页面里的图取回来（默认开）。 */
+    media: string;
+    /** 一次最多取几张图。 */
+    maxImages: number;
+    /** 单张图最多多少字节，超过就不取这张。 */
+    maxImageBytes: number;
+  };
+  /**
+   * 读「回复我的」：谁在评论里回了她、@ 了她。
+   * 评论的附属能力，默认就开着；不单独成组、不上面板，用户不用调。
+   */
+  inbox: {
+    /** 关掉后 bvp_inbox 不注册，工具列表里就没有这一条。 */
+    enabled: boolean;
+    /** 一次读取最多等多久。 */
+    timeoutMs: number;
+  };
+  /** 本机结构化日志：只写在数据目录的 logs/ 里，不联网、不上报。 */
+  logs: {
+    /** 总开关。 */
+    enabled: boolean;
+    /** info=常规和失败都记；error=只记失败。 */
+    minLevel: 'info' | 'error';
+  };
+}
+
+export const BILI_VIDEO_PRO_DEFAULTS: BiliVideoProConfigSection = {
+  enabled: false,
+  browser: { executableFile: '', profileDir: '', cdpUrl: '', windowWidth: 1280, windowHeight: 720, windowLeft: 0, windowTop: 0, uposHost: '' },
+  playback: { stallSec: 6 },
+  observe: {
+    minIntervalSec: 5,
+    frameDensity: 0.8,
+    maxFrames: 9,
+    cellWidth: 854,
+    cellHeight: 480,
+    captureFps: 2,
+    ratio: 0.618,
+    dedupeHamming: 6,
+    cutThreshold: 40,
+    blackLuma: 16,
+    jpegQuality: 0.8,
+  },
+  danmaku: { enabled: true, maxPerScene: 12 },
+  subtitle: { enabled: true },
+  common: { minGapMinutes: 60, maxVideoMinutes: 30, ffmpegPath: '' },
+  selfText: { enabled: false, everyMinutes: 240, dailyMin: 0, dailyMax: 2, topics: '' },
+  selfFrames: {
+    enabled: false, everyMinutes: 480, dailyMin: 0, dailyMax: 1, topics: '',
+    autoFrameCount: true, framesPerSecond: 0.1, maxFramesPerSecond: 0.1, maxFramesPerWatch: 30,
+    frameHeight: 480,
+  },
+
+  owner: { uid: '' },
+  share: { enabled: false, dailyComments: 3, mentionOwner: true },
+  readPage: {
+    enabled: true, maxChars: 8000, timeoutMs: 20000, useLogin: false,
+    media: 'none', maxImages: 3, maxImageBytes: 2 * 1024 * 1024,
+    loginDomains: 'tieba.baidu.com,zhihu.com,weibo.com',
+    harvestCookies: true,
+  },
+  inbox: { enabled: true, timeoutMs: 15000 },
+  logs: { enabled: true, minLevel: 'info' },
+};
+
+const K = `worlds.${BILI_VIDEO_PRO_ID}`;
+
+const HOT = true
+
+/** 公共：三个场景都生效。 */
+export const BILI_VIDEO_PRO_CONFIG_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 公共',
+    description: '这三个场景都会用到的项：分享给谁、多久最多看一次、浏览器在哪儿。',
+    properties: {
+      [`${K}.owner.uid`]: { type: 'string', title: '特别关注的主人（B 站 UID）', 'x-hot': HOT, description: '填 B 站 UID（个人空间地址末尾的数字，不是 QQ 号）。程序会自己查昵称来 @——B 站只认昵称，不认 UID。留空则评论里不带他。' },
+      [`${K}.share.enabled`]: { type: 'boolean', title: '允许分享/评论视频', 'x-hot': HOT, description: '关掉后 bvp_share 会拒绝执行，桌宠也收不到分享提示。' },
+      [`${K}.share.dailyComments`]: { type: 'integer', title: '每天最多评论几次', minimum: 0, maximum: 50, 'x-suffix': '次', 'x-hot': HOT, description: '0 = 不限。' },
+      [`${K}.share.mentionOwner`]: { type: 'boolean', title: '评论时 @ 主人', 'x-hot': HOT, description: '仅在「允许分享」开着且上面 UID 非空时生效。' },
+      [`${K}.common.minGapMinutes`]: { type: 'integer', title: '两次自己看至少隔', minimum: 0, maximum: 1440, 'x-suffix': '分钟', 'x-hot': HOT, description: '文字和画面共用这一个间隔，避免两种模式轮流刷。' },
+      [`${K}.common.maxVideoMinutes`]: { type: 'integer', title: '最长看多少分钟的视频', minimum: 1, maximum: 600, 'x-suffix': '分钟', 'x-hot': HOT, description: '挑视频时只看不超过这个时长的；0 不设限。搜到的如果都超长，这一轮就跳过。' },
+      [`${K}.logs.enabled`]: { type: 'boolean', title: '写本地日志', 'x-hot': HOT, description: '在数据目录的 logs/ 里记一份结构化日志，只给本地巡检用：不联网、不上报、不含视频正文和 cookie。功能悄悄坏掉时能从文件里看出是哪一步。' },
+      [`${K}.logs.minLevel`]: { type: 'string', enum: ['info', 'error'], title: '日志记到哪一级', 'x-hot': HOT, description: 'info=正常和失败都记（默认）；error=只记失败。觉得文件长得快就调成 error，改完当时生效。' },
+    },
+  },
+}
+
+/** 浏览器与抽帧：程序、目录、CDN。 */
+export const BILI_VIDEO_PRO_BROWSER_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}:browser`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 浏览器与抽帧',
+    description: '浏览器程序、资料目录、接管方式与视频分片 CDN 主机。',
+    properties: {
+      [`${K}.common.ffmpegPath`]: { type: 'string', title: 'ffmpeg 路径（可选）', description: '留空就用包里自带的那份（2018 年构建，抽 B 站常见的 h264/vp9 够用），不用管。想换成自己电脑上更新的 ffmpeg 才填这里——填了**优先用你填的这条**，填错（文件不存在）会直接报错，不会偷偷退回包内那份。这里填 ffmpeg 的可执行文件路径（也可以填它所在的文件夹）。' },
+      [`${K}.browser.executableFile`]: { type: 'string', title: '浏览器程序', description: '留空自动找 Chrome 或 Edge。只影响「一起看」。' },
+      [`${K}.browser.profileDir`]: { type: 'string', title: '浏览器资料目录', description: '留空用数据目录下的 bili-video-pro/browser。' },
+      [`${K}.browser.cdpUrl`]: { type: 'string', title: '接管已开的浏览器', description: '填调试地址（如 http://127.0.0.1:9333）就不自己启动浏览器。' },
+      [`${K}.browser.uposHost`]: { type: 'string', title: '视频分片 CDN 主机', description: '填了就把 upos-*.bilivideo.com 的分片请求改到这个主机；留空由播放器自己选。' },
+    },
+  },
+}
+
+/** 浏览器窗口。 */
+export const BILI_VIDEO_PRO_BROWSER_WINDOW_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}:browser-window`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 浏览器窗口',
+    description: '「一起看」浏览器窗口的大小与位置。',
+    properties: {
+      [`${K}.browser.windowWidth`]: { type: 'integer', title: '窗口宽', minimum: 640, maximum: 3840, 'x-suffix': 'px' },
+      [`${K}.browser.windowHeight`]: { type: 'integer', title: '窗口高', minimum: 360, maximum: 2160, 'x-suffix': 'px' },
+      [`${K}.browser.windowLeft`]: { type: 'integer', title: '窗口左边', minimum: -8192, maximum: 8192, 'x-suffix': 'px', description: '与「窗口上边」都为 0 时不指定位置。' },
+      [`${K}.browser.windowTop`]: { type: 'integer', title: '窗口上边', minimum: -8192, maximum: 8192, 'x-suffix': 'px' },
+    },
+  },
+}
+
+/** 自己看·只看文字：标题、简介、评论，不抓画面，最省。 */
+export const BILI_VIDEO_PRO_SELF_TEXT_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}:self-text`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 自己看（只看文字）',
+    description: '不开浏览器、不抓画面，只读标题/简介/评论。开销最小。',
+    properties: {
+      [`${K}.selfText.enabled`]: { type: 'boolean', title: '启用自己看（文字）', 'x-hot': HOT, description: '开着就按间隔自己去看，看完推一条文字事件。' },
+      [`${K}.selfText.everyMinutes`]: { type: 'integer', title: '多久看一次', minimum: 10, maximum: 1440, 'x-suffix': '分钟', 'x-hot': HOT },
+      [`${K}.selfText.dailyMin`]: { type: 'integer', title: '每天最少几次', minimum: 0, maximum: 50, 'x-suffix': '次', 'x-hot': HOT, description: '0 或留空 = 不强制。设了之后，当天没看够会用排程补上。' },
+      [`${K}.selfText.dailyMax`]: { type: 'integer', title: '每天最多几次', minimum: 0, maximum: 100, 'x-suffix': '次', 'x-hot': HOT, description: '0 或留空 = 不限制。文字模式几乎不吃 token，可以放宽。' },
+      [`${K}.selfText.topics`]: { type: 'string', title: '看什么方向', 'x-hot': HOT, description: '逗号分隔；留空=按桌宠自己的喜好。' },
+    },
+  },
+}
+
+/** 自己看·连画面一起看：会抽帧作为图片附件，注意 token。 */
+export const BILI_VIDEO_PRO_SELF_FRAMES_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}:self-frames`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 自己看（有画面）',
+    description: '抽几帧作为图片附件。实测一张 854×480 约 425～550 token，张数越多越贵。',
+    properties: {
+      [`${K}.selfFrames.enabled`]: { type: 'boolean', title: '启用自己看（画面）', 'x-hot': HOT, description: '和「只看文字」同时开时，以这个为准。' },
+      [`${K}.selfFrames.everyMinutes`]: { type: 'integer', title: '多久看一次', minimum: 10, maximum: 1440, 'x-suffix': '分钟', 'x-hot': HOT },
+      [`${K}.selfFrames.dailyMin`]: { type: 'integer', title: '每天最少几次', minimum: 0, maximum: 50, 'x-suffix': '次', 'x-hot': HOT, description: '0 或留空 = 不强制。' },
+      [`${K}.selfFrames.dailyMax`]: { type: 'integer', title: '每天最多几次', minimum: 0, maximum: 100, 'x-suffix': '次', 'x-hot': HOT, description: '0 或留空 = 不限制。**注意 token**：实测一张 854×480 约 425～550 token，6 张就是 2.5～3.3k。' },
+      [`${K}.selfFrames.topics`]: { type: 'string', title: '看什么方向', 'x-hot': HOT, description: '逗号分隔；留空=按桌宠自己的喜好。' },
+    },
+  },
+}
+
+/** 自己看·抽帧参数。 */
+export const BILI_VIDEO_PRO_SELF_FRAMES_EXTRACT_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}:self-frames-extract`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 自己看（抽帧参数）',
+    description: '一次抽几帧、按什么密度抽。',
+    properties: {
+      [`${K}.selfFrames.autoFrameCount`]: { type: 'boolean', title: '让桌宠自己决定抽几帧', 'x-hot': HOT, description: '开着：按片长定张数（约 90 秒一张，最少 2 张、最多 6 张），短片不浪费、长片不只看开头。关掉：按下面的「每秒抽几帧」固定密度算。' },
+      [`${K}.selfFrames.framesPerSecond`]: { type: 'number', title: '每秒抽几帧（不自动时生效）', minimum: 0.01, 'x-suffix': '帧/秒', 'x-hot': HOT, description: '手动密度。0.1 = 每 10 秒一帧；10 分钟视频约 60 张。只在「让桌宠自己抽」关掉时使用。' },
+      [`${K}.selfFrames.maxFramesPerSecond`]: { type: 'number', title: '每秒最多几帧（自动时封顶）', minimum: 0.01, 'x-suffix': '帧/秒', 'x-hot': HOT, description: '速率。张数 = min(单次最多几张, 时长 × 这个数)，长视频通常由「单次最多几张」决定。' },
+      [`${K}.selfFrames.maxFramesPerWatch`]: { type: 'integer', title: '单次最多几张', minimum: 0, 'x-suffix': '张', 'x-hot': HOT, description: '自动模式：按片长算出的张数不超过这个数（0 或留空 = 6）。关掉「让桌宠自己抽」时：跟「速率 × 时长」取小值，0 或留空 = 只按速率算。一张 854×480 约 425～550 token，放开前想清楚。默认 30。' },
+      [`${K}.selfFrames.frameHeight`]: { type: 'integer', title: '抽帧高度', // 运行时就是数字；框架的 FieldSchema 把 enum 声明成 string[]，这里显式转一下，别让 typecheck 红
+        enum: [240, 360, 480, 720] as unknown as string[], 'x-suffix': 'p', 'x-hot': HOT, description: '默认 480（她看着最舒服的一档）：认人、认场景、认情绪都够，画面里的小字（游戏 UI、无字幕教程）也比 360 清楚；一张约 480～520 token。想看更细填 720（约贵一倍）；想省填 360（约省四成，但细节糊成一团）。字幕和弹幕是文本接口另拿的，不靠画面清晰度。' },
+    },
+  },
+}
+
+/** 和主人一起看：观察节奏与拼图。 */
+export const BILI_VIDEO_PRO_WATCH_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}:together`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 和主人一起看',
+    description: '浏览器窗口里播放，按间隔送观察帧；观众看到的就是这个窗口。',
+    properties: {
+      [`${K}.observe.minIntervalSec`]: { type: 'number', title: '观察间隔', minimum: 2, maximum: 120, 'x-suffix': 's', 'x-hot': HOT, description: '两张观察帧之间最短的间隔。' },
+      [`${K}.observe.frameDensity`]: { type: 'number', title: '帧密度', minimum: 0.1, maximum: 2, 'x-suffix': '帧/s', 'x-hot': HOT, description: '每秒钟取几帧进拼图；格数 = 间隔 × 密度，封顶在格数上限。' },
+      [`${K}.observe.maxFrames`]: { type: 'integer', title: '格数上限', minimum: 1, maximum: 9, 'x-hot': HOT },
+      [`${K}.observe.cellWidth`]: { type: 'integer', title: '单格宽', minimum: 160, maximum: 1920, 'x-suffix': 'px' },
+      [`${K}.observe.cellHeight`]: { type: 'integer', title: '单格高', minimum: 90, maximum: 1080, 'x-suffix': 'px' },
+      [`${K}.observe.captureFps`]: { type: 'number', title: '采样帧率', minimum: 0.5, maximum: 5, 'x-suffix': 'fps', description: '从播放器抽帧进候选池的频率。' },
+      [`${K}.observe.ratio`]: { type: 'number', title: '位置公比', minimum: 0.3, maximum: 0.9, 'x-hot': HOT, description: '采样点从最新帧往回按等比排布，0.618 是黄金分割。' },
+    },
+  },
+}
+
+/** 和主人一起看：观察帧画面处理。 */
+export const BILI_VIDEO_PRO_WATCH_FRAME_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}:together-frame`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 一起看（画面处理）',
+    description: '观察帧的去重、切换与画质。',
+    properties: {
+      [`${K}.observe.dedupeHamming`]: { type: 'integer', title: '相同画面阈值', minimum: 0, maximum: 20, 'x-hot': HOT, description: 'dHash 汉明距离小于它的两帧视为同一画面。' },
+      [`${K}.observe.cutThreshold`]: { type: 'number', title: '切换阈值', minimum: 5, maximum: 200, 'x-hot': HOT },
+      [`${K}.observe.blackLuma`]: { type: 'number', title: '黑场亮度', minimum: 0, maximum: 64, 'x-hot': HOT },
+      [`${K}.observe.jpegQuality`]: { type: 'number', title: 'JPEG 质量', minimum: 0.3, maximum: 1, 'x-hot': HOT },
+    },
+  },
+}
+
+/** 和主人一起看：弹幕、字幕与卡顿。 */
+export const BILI_VIDEO_PRO_WATCH_OVERLAY_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}:together-overlay`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 一起看（弹幕·字幕·卡顿）',
+    description: '写进观察帧的附加信息与卡住判定。',
+    properties: {
+      [`${K}.danmaku.enabled`]: { type: 'boolean', title: '附视频弹幕', 'x-hot': HOT, description: '把这段的历史弹幕写进观察帧（不是直播弹幕）。' },
+      [`${K}.danmaku.maxPerScene`]: { type: 'integer', title: '每张引用弹幕数', minimum: 0, maximum: 60, 'x-hot': HOT },
+      [`${K}.subtitle.enabled`]: { type: 'boolean', title: '附字幕', 'x-hot': HOT, description: '有 CC 或 AI 字幕时写进观察帧。' },
+      [`${K}.playback.stallSec`]: { type: 'number', title: '卡住判定', minimum: 2, maximum: 60, 'x-suffix': 's', 'x-hot': HOT, description: '播放没推进超过这么久就投一条卡住事件。' },
+    },
+  },
+}
+
+/** 读任意网页：bvp_read_page 的开关、篇幅和超时。 */
+export const BILI_VIDEO_PRO_READ_PAGE_GROUP: ConfigGroup = {
+  id: `world:${BILI_VIDEO_PRO_ID}:read-page`,
+  owner: `world:${BILI_VIDEO_PRO_ID}`,
+  schema: {
+    type: 'object',
+    title: '陪看 · 读网页',
+    description: '让桌宠读任意公开网页的正文。先在后台读，不开浏览器窗口；被登录/验证拦住时才尝试用现成的浏览器，仍然读不到就请主人登录。只读 http/https，内网地址一律拒绝。',
+    properties: {
+      [`${K}.readPage.enabled`]: { type: 'boolean', title: '允许读网页', 'x-hot': HOT, description: '关掉后 bvp_read_page 直接拒绝，桌宠只读 B 站。' },
+      [`${K}.readPage.maxChars`]: { type: 'integer', title: '正文字数上限', minimum: 500, maximum: 30000, 'x-suffix': '字', 'x-hot': HOT, description: '默认 8000。调用时还能再调小，但不能超过这里。' },
+      [`${K}.readPage.timeoutMs`]: { type: 'integer', title: '读取超时', minimum: 5000, maximum: 60000, 'x-suffix': 'ms', 'x-hot': HOT, description: '网页这么久还没回话就放弃，回一句人话。默认两万毫秒。' },
+      [`${K}.readPage.harvestCookies`]: {
+      type: 'boolean', title: '从浏览器回收 cookie', 'x-hot': HOT,
+      description: '开着时，窗口里登录过的站（贴吧/知乎等）的 cookie 会被收进本地，关掉窗口也能读；关掉就只用已有的。',
+    },
+    [`${K}.readPage.loginDomains`]: {
+      type: 'string', title: '允许在这个窗口里打开的站', 'x-hot': HOT,
+      description: '逗号分隔的域名（例：tieba.baidu.com,zhihu.com）。只有这里列出的站能在那个窗口里打开，用来让主人登录一次。',
+    },
+    [`${K}.readPage.useLogin`]: { type: 'boolean', title: '一开始就带登录态读网页', 'x-hot': HOT, description: '默认关。关着也能读普通网页；被 403/登录页拦住时，程序会自动拿这只浏览器里该站的 cookie 再试一次。开着则第一次就带 cookie，适合明确要登录的站（贴吧、知乎之类）。贴吧仍可能被人机验证拦住，读不到时她会去请主人处理。' },
+    [`${K}.readPage.media`]: {
+      type: 'string', enum: ['none', 'images', 'video', 'all'], title: '读网页时取不取图/视频封面', 'x-hot': HOT,
+      description: 'none（默认，只给正文）| images（要图）| video（要视频封面）| all。她也能单次用 media 参数指定。',
+    },
+    [`${K}.readPage.maxImages`]: { type: 'integer', title: '一次最多取几张图', minimum: 1, maximum: 5, 'x-suffix': '张', 'x-hot': HOT, description: '默认 3。超过的候选图不取；一次读页附带的图片总量最多 8 MB。' },
+    [`${K}.readPage.maxImageBytes`]: { type: 'integer', title: '单张图大小上限', minimum: 65536, maximum: 8388608, 'x-suffix': '字节', 'x-hot': HOT, description: '默认 2097152（2 MB）。超过上限的那张跳过，不影响正文和其它图。' },
+    },
+  },
+}
+
+/** 兼容旧引用：主组仍叫这个名字。 */
+export const BILI_VIDEO_PRO_CONFIG_GROUPS: ConfigGroup[] = [
+  BILI_VIDEO_PRO_CONFIG_GROUP,
+  BILI_VIDEO_PRO_BROWSER_GROUP,
+  BILI_VIDEO_PRO_BROWSER_WINDOW_GROUP,
+  BILI_VIDEO_PRO_SELF_TEXT_GROUP,
+  BILI_VIDEO_PRO_SELF_FRAMES_GROUP,
+  BILI_VIDEO_PRO_SELF_FRAMES_EXTRACT_GROUP,
+  BILI_VIDEO_PRO_WATCH_GROUP,
+  BILI_VIDEO_PRO_WATCH_FRAME_GROUP,
+  BILI_VIDEO_PRO_WATCH_OVERLAY_GROUP,
+  BILI_VIDEO_PRO_READ_PAGE_GROUP,
+]

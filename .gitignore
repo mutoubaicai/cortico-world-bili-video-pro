@@ -1,0 +1,29 @@
+# 依赖与构建产物（本地环境）
+node_modules/
+*.tgz
+package-lock.json
+
+# 备份 / 内部文件，不进公开仓库
+.bak-*/
+*.bak
+*.bak-*
+dist/dist/
+scripts/scripts/
+NOTES-internal.md
+patch-*.mjs
+.measure-*
+measure-watch.mjs
+.describe-tools.mjs
+SPEC-storyboard-borrow.md
+TODO.md
+
+# 运行时数据（万一本机跑起来）
+data/
+tmp/
+*.log
+.env
+.env.*
+
+# 系统
+.DS_Store
+Thumbs.db
