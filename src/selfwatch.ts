@@ -35,6 +35,8 @@ export interface ZoomRequest {
   fromSec?: number
   toSec?: number
   cells?: number
+  /** 2026-11-08：这次要看懂什么（必填；自动看片沿用最近一次） */
+  question?: string
 }
 
 /** 一次抽帧的结果，够把「片长 / 抽了几张 / 覆盖到第几秒」写进她的上下文。 */
@@ -66,8 +68,23 @@ interface State {
   day: string
   /** 她看过的关键词累积成偏好表：key=关键词，value=看过的次数。 */
   prefs?: Record<string, number>
-  /** 看过的 BV 号（最近 300 条），用来避免重复看。 */
+  /**
+   * 看过的 BV 号，用来避免重复看。
+   *
+   * 2026-11-15 18:5x 修注释：原来写「最近 300 条」，代码是 slice(0, 500)。
+   * 不一致不影响功能（500 比 300 更宽松，更不会重看），
+   * 但这种「注释说的和代码做的不是一个数」的毛病今晚已经出过三次，
+   * 留着迟早有人按注释去调。
+   */
   watched?: string[]
+  /** 2026-11-07：标题指纹，拦「同一件事换个标题又发一遍」 */
+  fingerprints?: string[]
+  /** 2026-11-08（主人定）：看之前必须先定一个问题。自动看片没有就跳过。 */
+  question?: string
+  /** 问题是什么时候定的（太旧就不算数，默认 7 天） */
+  questionAt?: number
+  /** 2026-11-08：消遣看（明说的），不要求交笔记 */
+  leisure?: boolean
   counts: { text: number; frames: number }
   lastAt: number | null
   lastTitle?: string
@@ -98,11 +115,22 @@ export function mapSearchPayload(j: unknown): Array<{ bvid: string; title: strin
     }))
 }
 
+/** 标题指纹：去掉标点/空格/数字后取前 24 字，用来认出同系列或同内容换 bvid 重投的。 */
+export function titleKey(title: string): string {
+  return String(title ?? '')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .replace(/[0-9]+/g, '')
+    .slice(0, 24)
+}
+
 export class SelfWatch {
   private timer: ReturnType<typeof setInterval> | null = null
   private busy = false
   private state: State
   private readonly stateFile: string
+  /** 2026-11-18：长期去重记录单独存，跨天不清（原 state 每天整包重置，导致隔天又能看重复片） */
+  private readonly seenFile: string
   private readonly framesDir: string
   private nextAt: Record<'text' | 'frames', number> = { text: 0, frames: 0 }
   private lastError: string | null = null
@@ -110,6 +138,7 @@ export class SelfWatch {
 
   constructor(private readonly deps: SelfWatchDeps) {
     this.stateFile = join(deps.dataDir, 'bili-video-pro', 'selfwatch.json')
+    this.seenFile = join(deps.dataDir, 'bili-video-pro', 'selfwatch-seen.json')
     this.framesDir = join(deps.dataDir, 'bili-video-pro', 'frames')
     this.state = this.load()
     this.details = new VideoDetailsClient({ cookie: deps.cookie, ev: deps.ev })
@@ -119,28 +148,86 @@ export class SelfWatch {
     return new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
   }
 
+  /**
+   * 2026-11-18 修：原来这个 load 在跨天时 return fresh()，把 watched / fingerprints / prefs /
+   * question 一起清掉——于是「翻页 + 标题指纹」去重只在当天有效，隔天旧片又能当新的看
+   * （watch-log 里 BV1vUHz6bETT / BV1RxYM6AEB7 等跨天重复，seenBefore 还报 false）。
+   * 现在拆两层：selfwatch.json 只放每日计数，selfwatch-seen.json 长期保存去重与偏好，
+   * 不管跨不跨天都读回来。旧 selfwatch.json 里的长期字段做一次性迁移。
+   */
   private load(): State {
     const fresh = (): State => ({ day: this.today(), counts: { text: 0, frames: 0 }, lastAt: null })
+    let state: State
     try {
       const raw = JSON.parse(readFileSync(this.stateFile, 'utf8')) as State & { count?: number }
-      if (raw.day !== this.today()) return fresh()
-      const counts = raw.counts ?? { text: 0, frames: 0 }
-      // 兼容旧格式（单个 count）：算到当时那个模式上
-      if (!raw.counts && typeof raw.count === 'number') {
-        const legacyMode = raw.lastMode === 'frames' ? 'frames' : 'text'
-        counts[legacyMode] = raw.count
+      if (raw.day !== this.today()) {
+        state = fresh()
+      } else {
+        const counts = raw.counts ?? { text: 0, frames: 0 }
+        // 兼容旧格式（单个 count）：算到当时那个模式上
+        if (!raw.counts && typeof raw.count === 'number') {
+          const legacyMode = raw.lastMode === 'frames' ? 'frames' : 'text'
+          counts[legacyMode] = raw.count
+        }
+        state = { ...raw, counts }
       }
-      return { ...raw, counts }
+      // 一次性迁移：旧 selfwatch.json 已经攒下的长期字段，若 seen 文件还没有就搬过去
+      this.migrateSeen(raw)
     } catch {
-      return fresh()
+      state = fresh()
+    }
+    // 长期字段总是以 seen 文件为准读回（跨天不清）
+    try {
+      const seen = JSON.parse(readFileSync(this.seenFile, 'utf8')) as Partial<State>
+      if (seen && typeof seen === 'object') {
+        if (Array.isArray(seen.watched)) state.watched = seen.watched
+        if (Array.isArray(seen.fingerprints)) state.fingerprints = seen.fingerprints
+        if (seen.prefs && typeof seen.prefs === 'object') state.prefs = seen.prefs
+        if (typeof seen.question === 'string') state.question = seen.question
+        if (typeof seen.questionAt === 'number') state.questionAt = seen.questionAt
+        if (typeof seen.leisure === 'boolean') state.leisure = seen.leisure
+      }
+    } catch {
+      // 没有 seen 文件（老用户）正常，不报错
+    }
+    return state
+  }
+
+  /** 旧 selfwatch.json 里的长期字段 → seen 文件（仅在 seen 文件不存在时写一次）。 */
+  private migrateSeen(raw: Partial<State>): void {
+    try {
+      if (existsSync(this.seenFile)) return
+      const seen: Partial<State> = {}
+      if (Array.isArray(raw.watched)) seen.watched = raw.watched
+      if (Array.isArray(raw.fingerprints)) seen.fingerprints = raw.fingerprints
+      if (raw.prefs && typeof raw.prefs === 'object') seen.prefs = raw.prefs
+      if (typeof raw.question === 'string') seen.question = raw.question
+      if (typeof raw.questionAt === 'number') seen.questionAt = raw.questionAt
+      if (typeof raw.leisure === 'boolean') seen.leisure = raw.leisure
+      if (Object.keys(seen).length === 0) return
+      mkdirSync(join(this.deps.dataDir, 'bili-video-pro'), { recursive: true })
+      writeFileSync(this.seenFile, JSON.stringify(seen, null, 2), 'utf8')
+    } catch {
+      // 迁移失败不影响看片
     }
   }
 
   private save(): void {
     try {
-      mkdirSync(join(this.deps.dataDir, 'bili-video-pro'), { recursive: true })
+      const dir = join(this.deps.dataDir, 'bili-video-pro')
+      mkdirSync(dir, { recursive: true })
       this.state.day = this.today()
       writeFileSync(this.stateFile, JSON.stringify(this.state, null, 2), 'utf8')
+      // 长期字段单独落盘，跨天不清
+      const seen: Partial<State> = {
+        watched: this.state.watched ?? [],
+        fingerprints: this.state.fingerprints ?? [],
+        prefs: this.state.prefs ?? {},
+      }
+      if (this.state.question !== undefined) seen.question = this.state.question
+      if (this.state.questionAt !== undefined) seen.questionAt = this.state.questionAt
+      if (this.state.leisure !== undefined) seen.leisure = this.state.leisure
+      writeFileSync(this.seenFile, JSON.stringify(seen, null, 2), 'utf8')
     } catch {
       // 状态写不进去不影响看片
     }
@@ -238,6 +325,15 @@ export class SelfWatch {
     return null
   }
 
+  /** 现在有没有「还没过期」的问题；7 天前的当没有。 */
+  liveQuestion(): string | null {
+    const q = (this.state.question ?? '').trim()
+    const at = Number(this.state.questionAt ?? 0)
+    if (!q || !at) return null
+    if (Date.now() - at > 7 * 86400_000) return null
+    return q
+  }
+
   /** 手动触发一次；mode 不填就挑一个该看的（最少次数没满足的优先）。 */
   async watchNow(
     force = false,
@@ -247,6 +343,18 @@ export class SelfWatch {
     opts: ZoomRequest & { bvid?: string; keyword?: string } = {},
   ): Promise<string> {
     if (this.busy) return '正在看，等这一轮结束。'
+    // 2026-11-08（主人定）：看之前先定一个问题，否则就是「为了看而看」。
+    const q = String(opts.question ?? '').trim()
+    if (q) {
+      // 2026-11-08（主人点头）：明说「消遣」就按消遣看 —— 不用交笔记，但也别装在学习
+      const leisure = /^(消遣|随便看看|就想乐一下|乐一下|娱乐)$/.test(q)
+      this.state.question = q.slice(0, 120)
+      this.state.questionAt = Date.now()
+      this.state.leisure = leisure
+      this.save()
+    } else if (!this.liveQuestion()) {
+      return '先定一个问题再开看：说清这次要看懂什么（bvp_watch_now 带 question=…）；定过之后自动看片才继续。'
+    }
     const target = mode === 'text' || mode === 'frames' ? mode : this.pickMode()
     if (target === 'off') return '两种自己看都关着'
     if (!force) {
@@ -319,20 +427,34 @@ export class SelfWatch {
     const keys = await this.wbi()
     // ② 关键词：主人点名 > 配置方向 > 她自己的偏好（按看过次数加权，不是真随机）
     const keyword = opts.keyword ?? pickWeighted(this.topicsFor(mode), this.state.prefs ?? {})
-    const list = await this.search(keyword, keys)
-    if (list.length === 0) return `搜「${keyword}」没找到能看的视频。`
     // 只看够短的：超长视频一抽帧就是灾难（7 小时的歌单按 0.1 帧/秒要两万张）
     const maxMinutes = Number(this.deps.cfg.common?.maxVideoMinutes ?? 30)
-    const usable = maxMinutes > 0 ? list.filter((v) => v.duration > 0 && v.duration <= maxMinutes * 60) : list
-    if (usable.length === 0) {
-      const shortest = Math.round(Math.min(...list.map((v) => v.duration || Infinity)) / 60)
-      return `搜到的都超过 ${maxMinutes} 分钟（最短 ${shortest} 分钟），这一轮跳过。`
-    }
-    // 前 10 条里挑：范围窄一点偏好才收敛，但也不至于总看同一条
     const watched = new Set(this.state.watched ?? [])
-    const fresh = usable.filter((v) => !watched.has(v.bvid))
-    const pool = fresh.length > 0 ? fresh : usable
-    const video = pool[Math.floor(Math.random() * Math.min(10, pool.length))]!
+    const seenKeys = new Set(this.state.fingerprints ?? [])
+    let sawAny = false
+    let allTooLong = true
+    let video: { bvid: string; title: string; owner: string; duration: number } | null = null
+    // 2026-11-07（他提的「老看重复的视频」）：
+    // 以前 fresh 空了会回退到「已看过的」，于是把一页看完就天天循环。
+    // 现在：每页都滤掉「bvid 看过」和「标题指纹重复」，翻到第 3 页还没有就跳过。
+    for (const pageNo of [1, 2, 3]) {
+      const list = await this.search(keyword, keys, pageNo)
+      if (list.length === 0) break
+      sawAny = true
+      const usable = maxMinutes > 0 ? list.filter((v) => v.duration > 0 && v.duration <= maxMinutes * 60) : list
+      if (usable.length > 0) allTooLong = false
+      const fresh = usable.filter((v) => !watched.has(v.bvid) && !seenKeys.has(titleKey(v.title)))
+      if (fresh.length > 0) {
+        video = fresh[Math.floor(Math.random() * Math.min(10, fresh.length))]!
+        break
+      }
+    }
+    if (!sawAny) return `搜「${keyword}」没找到能看的视频。`
+    if (!video) {
+      return allTooLong
+        ? `搜「${keyword}」第 1~3 页的都超过 ${maxMinutes} 分钟，这一轮跳过。`
+        : `搜「${keyword}」第 1~3 页都看过了（bvid + 标题都去重），换个关键词再来。`
+    }
     return await this.watchOne(video, mode, wantFrames, purpose, keyword, opts)
   }
 
@@ -384,12 +506,63 @@ export class SelfWatch {
       type: 'bili-video-pro.selfwatch',
       ts: new Date().toISOString(),
       source: 'bili-video-pro',
-      origin: 'internal',
+      // 2026-11-05 认证反馈（cortico-extensions#718）：正文是视频标题/UP名/字幕弹幕/热评——别人的字，按外部事件投递，不标 internal。
       text,
       senderKey: 'bili-video-pro:self',
       blobs: blobList.length ? blobList : undefined,
       meta: { bvid: video.bvid, title: video.title, mode, keyword, purpose },
     } as unknown as EventEnvelope)
+
+    // 2026-11-07（B2，他定的）：只提醒，不强制 —— 写不写由她自己决定
+    const commentMode = this.deps.cfg.share?.commentMode ?? 'free'
+    // 2026-11-27：评论档位决定看片后的引导语。off 不提评论；must 明确要评；free 强引导但不强制。
+    const commentHint = commentMode === 'off'
+      ? ''
+      : commentMode === 'must'
+        ? '\n（这个视频评一条再走：用 bvp_share 在评论区留一句你真想到的，一两句、像人说话、别贴链接。这是设的「每条必评」档。）'
+        : '\n（想想这条能不能留一句有价值的评论——能就想一句用 bvp_share 发出来，别默默划走；实在没话可说才跳过。）'
+    const noteHint =
+      '\n（想记就记：work/学习/看片笔记.md 里三行——看的什么 · 学到什么（结论+依据第几分几秒/第几楼）· 存疑。不想记也行，这条只是提醒。）' +
+      '\n（顺带一句：下回想看之前，先问自己「这条要弄清的具体是什么」，比漫无目的地看看有用。）' +
+      (mode === 'text' ? '\n（评论里如果有一两条真给了信息的，留意它跟视频说的是一回事还是不一样。）' : '') +
+      commentHint
+    try {
+      // 消遣看就不推这条（她明说过只是想乐一下）
+      if (this.state.leisure) return `看了《${video.title}》（消遣，不催笔记）`
+      await this.deps.push?.({
+        // 2026-11-09：同样漏了 ts（还 cast 成 EventEnvelope 骗过类型），补上
+        ts: new Date().toISOString(),
+        // 消遣看就不推这条（她明说过只是想乐一下）
+      type: 'bili-video-pro.note',
+        text: `《${video.title}》看完了，该写笔记了。${noteHint}`,
+        senderKey: 'bili-video-pro:self',
+        meta: { bvid: video.bvid, title: video.title, mode, keyword, commentMode },
+      } as unknown as EventEnvelope)
+    } catch {
+      /* 事件推不出去不影响看片 */
+    }
+
+    // 2026-11-07（B4）：一周只问一次「有没有学到能用的」，同样只是提醒
+    try {
+      const week = (() => {
+        const d = new Date()
+        const onejan = new Date(d.getFullYear(), 0, 1)
+        return `${d.getFullYear()}-W${Math.ceil(((d.getTime() - onejan.getTime()) / 86400000 + onejan.getDay() + 1) / 7)}`
+      })()
+      const lastWeek = (this.state as unknown as { lastWeekNote?: string }).lastWeekNote
+      if (lastWeek !== week) {
+        ;(this.state as unknown as { lastWeekNote?: string }).lastWeekNote = week
+        await this.deps.        push?.({
+          // 2026-11-09：漏了 ts，同样会被 core.store 当坏行跳过
+          ts: new Date().toISOString(),   type: 'bili-video-pro.weekly',
+          text: '这周过完了。要不翻一眼这周看的，挑三条真能拿出来用的？挑不出来也没事，说明这周看的多半是消遣。',
+          senderKey: 'bili-video-pro:self',
+          meta: { week },
+        } as unknown as EventEnvelope)
+      }
+    } catch {
+      /* 推不出去不影响看片 */
+    }
 
     this.state.counts[mode] = this.count(mode) + 1
     this.state.day = this.today()
@@ -397,11 +570,37 @@ export class SelfWatch {
     this.state.lastTitle = video.title
     this.state.lastBvid = video.bvid
     this.state.lastMode = mode
-    this.state.watched = [video.bvid, ...(this.state.watched ?? []).filter((b) => b !== video.bvid)].slice(0, 300)
+    // 2026-11-07：先记「看之前有没有见过」，再更新指纹 —— 反了的话这个字段永远是 true
+    const seenBefore = (this.state.fingerprints ?? []).includes(titleKey(video.title))
+    this.state.watched = [video.bvid, ...(this.state.watched ?? []).filter((b) => b !== video.bvid)].slice(0, 500)
+    {
+      const fp = titleKey(video.title)
+      this.state.fingerprints = [fp, ...(this.state.fingerprints ?? []).filter((f) => f !== fp)].slice(0, 500)
+    }
     if (keyword) {
       this.state.prefs = this.state.prefs ?? {}
       this.state.prefs[keyword] = (this.state.prefs[keyword] ?? 0) + 1
     }
+    // 2026-11-07（C）：每轮记一行，用来验证去重有没有生效
+    try {
+      const line = JSON.stringify({
+        at: new Date().toISOString(),
+        bvid: video.bvid,
+        title: video.title,
+        owner: video.owner,
+        keyword,
+        mode,
+        purpose,
+        seenBefore,
+      })
+      const { appendFileSync, mkdirSync } = await import('node:fs')
+      const dir = join(this.deps.dataDir, 'bili-video-pro')
+      mkdirSync(dir, { recursive: true })
+      appendFileSync(join(dir, 'watch-log.jsonl'), line + '\n', 'utf8')
+    } catch {
+      /* 记不上不影响看片 */
+    }
+
     this.lastError = null
     this.save()
     return `看了《${video.title}》（${mode}${blobList.length ? `，${blobList.length} 张画面` : ''}）`
@@ -453,9 +652,9 @@ export class SelfWatch {
     return `https://api.bilibili.com${path}?${query}&w_rid=${rid}`
   }
 
-  private async search(keyword: string, _keys: { img: string; sub: string }): Promise<Array<{ bvid: string; title: string; owner: string; duration: number }>> {
+  private async search(keyword: string, _keys: { img: string; sub: string }, page = 1): Promise<Array<{ bvid: string; title: string; owner: string; duration: number }>> {
     const url = await this.signed('/x/web-interface/wbi/search/type', {
-      search_type: 'video', keyword, page: 1, order: 'click',
+      search_type: 'video', keyword, page, order: 'click',
     })
     const j = await this.json(url)
     const items: any[] = j?.data?.result ?? []

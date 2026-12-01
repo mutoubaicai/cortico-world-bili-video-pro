@@ -26,6 +26,19 @@ export interface SelectOptions {
   dedupeHamming: number;
   cutThreshold: number;
   blackLuma: number;
+  /**
+   * 2026-11-07（学 dsh-see-now 的判据）：
+   *   切点必须是「尖峰」——比前后几帧都高出一截，不是缓慢运动的某一帧
+   */
+  spikeRatio?: number;
+  /** 两刀之间的不应期（秒），防止同一处换镜连切两帧 */
+  refractorySec?: number;
+  /** 高分候选等多久回看（秒）：画面若回落到旧场景，是前景在动，不是切镜 */
+  confirmSec?: number;
+  /** 回看时新旧帧的哈希距离上限：小于它就算「回到原画面」 */
+  confirmReturnHamming?: number;
+  /** 积分阈值：没有切点时，缓慢运动攒够这么多 diff 才出一帧 */
+  integrateThreshold?: number;
 }
 
 export interface GridShape {
@@ -99,6 +112,67 @@ export function meanAbsDiff(a: ArrayLike<number>, b: ArrayLike<number>): number 
  * sorted by time; the last one is the newest. Returns at least the newest when `frames` is
  * non-empty.
  */
+/**
+ * 判断哪些帧是真「切镜」（2026-11-07 从 dsh-see-now 搬来的三条判据，改成只看元数据）：
+ *   ① 绝对地板：diff ≥ cutThreshold
+ *   ② 尖峰：比前后邻居都高出 spikeRatio 倍（缓慢运动不切）
+ *   ③ 不应期：两刀之间至少 refractorySec
+ *   ④ 未来帧确认：这一帧之后画面又回到旧样子（哈希接近切之前的帧）→ 是前景在动，不切
+ * 返回与 frames 同长的布尔数组。
+ */
+export function detectCuts(frames: readonly FrameMeta[], opts: SelectOptions): boolean[] {
+  const n = frames.length;
+  const out = new Array<boolean>(n).fill(false);
+  if (n === 0) return out;
+  const floor = opts.cutThreshold;
+  const spike = opts.spikeRatio ?? 2.5;
+  const refractory = opts.refractorySec ?? 0.4;
+  const confirmSec = opts.confirmSec ?? 0.5;
+  const returnHam = opts.confirmReturnHamming ?? 6;
+  let lastCutT = -Infinity;
+  for (let i = 0; i < n; i += 1) {
+    const f = frames[i];
+    if (f.diff < floor) continue;
+    if (f.t - lastCutT < refractory) continue;
+    const prev = frames[i - 1]?.diff ?? 0;
+    const next = frames[i + 1]?.diff ?? 0;
+    const local = Math.max(1, prev, next);
+    if (f.diff <= spike * local) continue;
+    // 未来帧确认：之后 confirmSec 内的帧如果又回到切之前的画面，就不算切
+    const before = frames[i - 1];
+    if (before) {
+      let returned = false;
+      for (let j = i + 1; j < n && frames[j].t - f.t <= confirmSec; j += 1) {
+        if (hamming(frames[j].hash, before.hash) <= returnHam) {
+          returned = true;
+          break;
+        }
+      }
+      if (returned) continue;
+    }
+    out[i] = true;
+    lastCutT = f.t;
+  }
+  return out;
+}
+
+/** 没有切点时的积分：把 diff 累起来，攒够阈值就取这一段里最显著的一帧。 */
+export function integratedPick(frames: readonly FrameMeta[], startT: number, endT: number, threshold: number): number {
+  let sum = 0;
+  let best = -1;
+  let bestDiff = -1;
+  for (let i = 0; i < frames.length; i += 1) {
+    const f = frames[i];
+    if (f.t < startT || f.t > endT) continue;
+    sum += f.diff;
+    if (f.diff > bestDiff) {
+      bestDiff = f.diff;
+      best = i;
+    }
+  }
+  return sum >= threshold ? best : -1;
+}
+
 export function selectFrames(frames: readonly FrameMeta[], gapSec: number, opts: SelectOptions): number[] {
   if (frames.length === 0) return [];
   const last = frames.length - 1;
@@ -128,19 +202,28 @@ export function selectFrames(frames: readonly FrameMeta[], gapSec: number, opts:
     }
     return best;
   };
+  // 2026-11-07：切点走 detectCuts（尖峰 + 不应期 + 未来帧确认），不再裸比 diff
+  const cuts = detectCuts(frames, opts);
+
   positions.forEach((p, i) => {
     const half = spacingAt(i);
     let choice = nearest(p);
     let bestCut = 0;
     for (let j = 0; j < frames.length; j++) {
       if (Math.abs(frames[j].t - p) > half) continue;
-      if (frames[j].diff >= opts.cutThreshold && frames[j].diff > bestCut) { bestCut = frames[j].diff; choice = j; }
+      if (cuts[j] && frames[j].diff > bestCut) { bestCut = frames[j].diff; choice = j; }
     }
     picked.add(choice);
   });
 
   // positions closer together than the sampling period land on the same frame; fill the
   // remaining slots with the frames farthest in time from everything picked so far
+  // 2026-11-07：一镜到底/慢运动没有切点时，靠积分补一帧（取这段里最显著的那张）
+  if (!cuts.some(Boolean)) {
+    const pick = integratedPick(frames, t1 - gapSec, t1, opts.integrateThreshold ?? 120);
+    if (pick >= 0) picked.add(pick);
+  }
+
   while (picked.size < n) {
     let best = -1, bestGap = 0;
     for (let j = 0; j < frames.length; j++) {

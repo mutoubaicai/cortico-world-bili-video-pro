@@ -145,6 +145,15 @@ export async function listDmSessions(jar: CookieJar, opts: { max: number; timeou
     const talkerId = Number(rec.talker_id ?? 0);
     if (!Number.isFinite(talkerId) || talkerId <= 0) continue;
     const lastMsg = (rec.last_msg ?? {}) as Record<string, unknown>;
+    // 2026-12-01（用户反馈William3212）：应援团/群聊会话也挂在 session_type=1 下，
+    // 之前只挡 system_msg_type 和一个硬编码 id，漏了普通群聊——被当成用户私信主动回复。
+    // 三层过滤：① 会话类型不是 1（个人）；② talker_id 是虚拟大数段（群/应援团分配 1e12 以上）；
+    // ③ last_msg 的 msg_type 是群消息类（>10，个人文本=1 图片=2 撤回=5 分享=7）。
+    const sessionType = Number((rec as any).session_type ?? 1);
+    const msgType = Number(lastMsg.msg_type ?? 1);
+    if (sessionType !== 1) continue;
+    if (talkerId > 1e12) continue;
+    if (msgType > 10) continue;
     const system = Number(rec.system_msg_type ?? 0) > 0 || Boolean(rec.account_info === undefined && rec.talker_id === 844424930131964);
     items.push({
       talkerId,

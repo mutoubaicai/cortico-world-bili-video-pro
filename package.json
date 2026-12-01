@@ -1,85 +1,85 @@
 {
-    "name":  "cortico-world-bili-video-pro",
-    "version":  "0.2.6",
-    "type":  "module",
-    "description":  "住在你电脑里的AI桌宠「她」：陪你看B站视频，也能自己看片、读弹幕字幕。",
-    "author":  "白菜和他的小汐小槿",
-    "license":  "MIT",
-    "repository":  {
-                       "type":  "git",
-                       "url":  "git+https://github.com/mutoubaicai/cortico-world-bili-video-pro.git"
-                   },
-    "homepage":  "https://github.com/mutoubaicai/cortico-world-bili-video-pro#readme",
-    "bugs":  {
-                 "url":  "https://github.com/mutoubaicai/cortico-world-bili-video-pro/issues"
-             },
-    "keywords":  [
-                     "cortico-world",
-                     "cortico",
-                     "bilibili",
-                     "video",
-                     "subtitle",
-                     "danmaku"
-                 ],
-    "engines":  {
-                    "node":  "\u003e=22"
-                },
-    "main":  "./src/index.ts",
-    "cortico":  {
-                    "kind":  "world",
-                    "api":  6,
-                    "displayName":  "陪看",
-                    "describe":  "describe.json",
-                    "webUiClient":  "dist/webui.js",
-                    "icon":  "assets/icon.png",
-                    "tags":  [
-                                 "video",
-                                 "internet",
-                                 "browser",
-                                 "high-cost",
-                                 "unofficial-api"
-                             ]
-                },
-    "files":  [
-                  "src",
-                  "dist",
-                  "scripts",
-                  "test",
-                  "assets",
-                  "describe.json",
-                  "tsconfig.json",
-                  "README.md",
-                  "CHANGELOG.md",
-                  "THIRD_PARTY_NOTICES.md",
-                  "LICENSE"
-              ],
-    "scripts":  {
-                    "typecheck":  "tsc --noEmit",
-                    "test":  "vitest run",
-                    "build:webui":  "node scripts/build-webui.mjs",
-                    "build:describe":  "node --import tsx scripts/build-describe.mjs",
-                    "check:describe":  "node --import tsx scripts/build-describe.mjs --check",
-                    "check":  "npm run typecheck \u0026\u0026 npm run test \u0026\u0026 npm run check:describe",
-                    "doctor":  "node scripts/run-dev.mjs doctor",
-                    "tools":  "node scripts/run-dev.mjs tools",
-                    "demo":  "node scripts/run-dev.mjs",
-                    "prepack":  "node scripts/build-webui.mjs \u0026\u0026 node --import tsx scripts/build-describe.mjs"
-                },
-    "dependencies":  {
-                         "@ffmpeg-installer/ffmpeg":  "^1.1.0",
-                         "puppeteer-core":  "^25.12.0",
-                         "qrcode":  "^1.5.4"
-                     },
-    "devDependencies":  {
-                            "@types/node":  "^22.20.4",
-                            "@types/qrcode":  "^1.5.5",
-                            "cortico":  "^0.2.0",
-                            "esbuild":  "^0.24.2",
-                            "tsx":  "^4.23.15",
-                            "typescript":  "^5.9.3",
-                            "vitest":  "^2.1.9"
-                        },
-    "os":  [
-               "win32"
-           ]
+  "name": "cortico-world-bili-video-pro",
+  "version": "0.3.1",
+  "type": "module",
+  "description": "住在你电脑里的AI桌宠「她」：陪你看B站视频，也能自己看片、读弹幕字幕。",
+  "author": "白菜和他的小汐小槿",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mutoubaicai/cortico-world-bili-video-pro.git"
+  },
+  "homepage": "https://github.com/mutoubaicai/cortico-world-bili-video-pro#readme",
+  "bugs": {
+    "url": "https://github.com/mutoubaicai/cortico-world-bili-video-pro/issues"
+  },
+  "keywords": [
+    "cortico-world",
+    "cortico",
+    "bilibili",
+    "video",
+    "subtitle",
+    "danmaku"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./src/index.ts",
+  "cortico": {
+    "kind": "world",
+    "api": 6,
+    "displayName": "陪看",
+    "describe": "describe.json",
+    "webUiClient": "dist/webui.js",
+    "icon": "assets/icon.png",
+    "tags": [
+      "video",
+      "internet",
+      "browser",
+      "high-cost",
+      "unofficial-api"
+    ]
+  },
+  "files": [
+    "src",
+    "dist",
+    "scripts",
+    "test",
+    "assets",
+    "describe.json",
+    "tsconfig.json",
+    "README.md",
+    "CHANGELOG.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:webui": "node scripts/build-webui.mjs",
+    "build:describe": "node --import tsx scripts/build-describe.mjs",
+    "check:describe": "node --import tsx scripts/build-describe.mjs --check",
+    "check": "npm run typecheck && npm run test && npm run check:describe",
+    "doctor": "node scripts/run-dev.mjs doctor",
+    "tools": "node scripts/run-dev.mjs tools",
+    "demo": "node scripts/run-dev.mjs",
+    "prepack": "node scripts/build-webui.mjs && node --import tsx scripts/build-describe.mjs"
+  },
+  "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "puppeteer-core": "^25.12.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.4",
+    "@types/qrcode": "^1.5.5",
+    "cortico": "^0.2.0",
+    "esbuild": "^0.24.2",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^2.1.9"
+  },
+  "os": [
+    "win32"
+  ]
 }

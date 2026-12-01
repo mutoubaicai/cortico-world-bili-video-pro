@@ -20,6 +20,7 @@ import { BILI_VIDEO_PRO_TOOL_DECLS } from './tools.ts';
 import { ExtLog, type LogFields } from './log.ts';
 import { SelfWatch } from './selfwatch.ts';
 import { Share } from './share.ts';
+import { Notifier } from './notify.ts';
 import { BrowserRefusal, VideoBrowser, type ListEntry, type Playback, type SubtitleTrack, type VideoInfo } from './browser.ts';
 import { readPage, resolveUseLogin, validatePublicUrl, type PageDigest } from './read-page.ts';
 import { httpRead, type HttpDigest } from './http-read.ts';
@@ -99,6 +100,9 @@ export class BiliVideoProWorld implements World {
   private lastObservedAt = 0;
   private captureTimer: ReturnType<typeof setInterval> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  /** 2026-11-27：主动互动提醒（回复/@/私信）的轮询定时器。 */
+  private notifyTimer: ReturnType<typeof setInterval> | null = null;
+  private notifier: Notifier | null = null;
   private observeTimer: ReturnType<typeof setTimeout> | null = null;
   private observeQueued = false;
   private lastPlayback: Playback | null = null;
@@ -176,6 +180,19 @@ export class BiliVideoProWorld implements World {
     // the browser window is opened on purpose: from the WebUI, by the bot's tool, or by the first page tool
     this.pollTimer = setInterval(() => { void this.poll(); }, POLL_MS);
     this.pollTimer.unref?.();
+    // 2026-11-27：主动互动提醒。inbox 关掉就不注册；间隔限制在 5-10 分钟，太勤会被 B 站限流。
+    if (this.cfg.inbox?.enabled !== false) {
+      const minutes = clampInt(this.cfg.inbox?.notifyMinutes, 10, 5, 10);
+      this.notifier = new Notifier({
+        jar: this.jar,
+        dataDir: this.opts.dataDir,
+        timeoutMs: clampInt(this.cfg.inbox?.timeoutMs, 15000, 2000, 60000),
+        ev: (f) => this.ev(f),
+        push: async (event) => { await host.pushEvent(event as any, { trigger: 'flush' }); },
+      });
+      this.notifyTimer = setInterval(() => { void this.notifier?.run(); }, minutes * 60_000);
+      this.notifyTimer.unref?.();
+    }
   }
 
   /** Opens the browser window on the bilibili home page; `by` names who asked, for the event the other side gets. */
@@ -230,6 +247,9 @@ export class BiliVideoProWorld implements World {
     this.stopObserving();
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollTimer = null;
+    if (this.notifyTimer) clearInterval(this.notifyTimer);
+    this.notifyTimer = null;
+    this.notifier = null;
     this.qr.stop();
     await this.browser.stop();
     this.mode = 'idle';
@@ -589,7 +609,7 @@ export class BiliVideoProWorld implements World {
         const wantFrames = Number.isFinite(Number(a.frames)) && Number(a.frames) > 0 ? Number(a.frames) : undefined
         const bvid = typeof a.bvid === 'string' && /^BV[0-9A-Za-z]{10}$/.test(a.bvid.trim()) ? a.bvid.trim() : undefined
         const keyword = typeof a.keyword === 'string' && a.keyword.trim() ? a.keyword.trim() : undefined
-        const r = await (this.selfWatch?.watchNow(true, mode, wantFrames, '手动', { bvid, keyword, ...zoomOf(a) }) ?? Promise.resolve('自看未初始化'))
+        const r = await (this.selfWatch?.watchNow(true, mode, wantFrames, '手动', { bvid, keyword, question: String(a.question ?? '').trim() || undefined, ...zoomOf(a) }) ?? Promise.resolve('自看未初始化'))
         return { text: r }
       },
     };
@@ -1302,7 +1322,8 @@ export class BiliVideoProWorld implements World {
     const text = String(a.text ?? '').trim();
     if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) return { text: 'BV 号看起来不对。' };
     const notes: string[] = [];
-    if (a.comment !== false) {
+    // 2026-11-27：评论档位 off 一律不评；must/free 交给 comment() 自己判（free 仍可能返回空登录态等）。
+    if (a.comment !== false && this.share?.commentMode() !== 'off') {
       const r = await (this.share?.comment(
         bvid,
         text,

@@ -5,9 +5,9 @@
  * video element for frames, the page's own danmaku and subtitle responses, the DOM for lists.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve as resolvePath } from 'node:path';
 import puppeteer, { type Browser, type BrowserContext, type CDPSession, type Page } from 'puppeteer-core';
 import type { Logger } from 'cortico/core/types.ts';
 import type { BiliVideoProConfigSection } from './config.ts';
@@ -163,6 +163,16 @@ export class VideoBrowser {
     return hit;
   }
 
+  /**
+   * 2026-11-18（用户反馈）：Edge 136+ 拒绝在「默认配置」下开调试端口。
+   * 以前这个值直接拼进 `--user-data-dir=`，填了相对路径（如 "nnnn…"）或不存在的目录时，
+   * Edge 拿不到独立配置 → 退回默认配置 → 端口永远开不出来，表现就是「浏览器没起来」。
+   * 现在：一律解析成绝对路径、把目录建出来；空值或明显无效时回退到数据目录下的默认位置。
+   */
+  private profileDir(): string {
+    return resolveProfileDir(this.cfg.profileDir, this.opts.dataDir);
+  }
+
   /** The page, launching or attaching the browser on first use. */
   async ensure(): Promise<Page> {
     if (this.page && !this.page.isClosed() && this.browser?.connected) return this.page;
@@ -180,9 +190,10 @@ export class VideoBrowser {
       // `windowsHide`, and on Windows Chrome then opens its window hidden; the audience needs it on screen
       const { windowWidth: w, windowHeight: h, windowLeft: x, windowTop: y } = this.cfg;
       const port = await freePort();
+      const profileDir = this.profileDir();
       const args = [
         `--remote-debugging-port=${port}`,
-        `--user-data-dir=${this.cfg.profileDir || join(this.opts.dataDir, 'bili-video-pro', 'browser')}`,
+        `--user-data-dir=${profileDir}`,
         '--no-first-run', '--no-default-browser-check', '--disable-infobars', '--hide-crash-restore-bubble',
         `--window-size=${w},${h}`, ...(x || y ? [`--window-position=${x},${y}`] : []),
         '--autoplay-policy=no-user-gesture-required', '--disable-features=Translate',
@@ -197,10 +208,20 @@ export class VideoBrowser {
       let stderr = '';
       proc.stderr?.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_TAIL); });
       const launch = () => ({ file, args, aliveMs: Date.now() - startedAt, stderr: stderr.trim() || undefined });
-      proc.on('exit', (code) => { if (this.process === proc) { this.process = null; this.opts.log()?.warn(`bili-video-pro browser exited (${code})`, launch()); } });
+      // 2026-11-18 修（别的机器实测）：Windows 上直接 spawn 的 msedge.exe 会在 fork 出真正
+      // 浏览器进程后自己立刻退出（aliveMs≈250ms、exitCode 0），但带 --remote-debugging-port
+      // 的浏览器其实起来了。原来 waitForDevtools 收到「首进程退出」就抛『浏览器进程已退出』，
+      // 于是永远打不开窗口；系统方式（Start-Process/ShellExecute）启动则主进程不退出、正常。
+      // 现在首进程退出只记一条日志、不再当作失败；是否成功只看调试端口能不能通，20 秒兜底。
+      let launcherExited = false;
+      proc.on('exit', (code) => {
+        launcherExited = true;
+        if (this.process === proc) this.process = null;
+        this.opts.log()?.warn(`bili-video-pro browser launcher exited (${code})`, launch());
+      });
       const browserURL = `http://127.0.0.1:${port}`;
       try {
-        await waitForDevtools(browserURL, LAUNCH_TIMEOUT_MS, () => proc.exitCode !== null);
+        await waitForDevtools(browserURL, LAUNCH_TIMEOUT_MS, () => launcherExited);
         browser = await puppeteer.connect({ browserURL, defaultViewport: null });
       } catch (err) {
         proc.kill();
@@ -678,17 +699,55 @@ function freePort(): Promise<number> {
   });
 }
 
-/** Polls the DevTools version endpoint until it answers, the deadline passes, or the process is gone. */
-async function waitForDevtools(browserURL: string, timeoutMs: number, gone: () => boolean): Promise<void> {
+/**
+ * 2026-11-18 用户反馈：「陪看打不开 B 站窗口」在那台机器上的真因是 Edge 136+ 不允许在
+ * **默认配置**下开调试端口；而「浏览器资料目录」填成相对路径（如 `nnnn…`）时，Edge 拿不到
+ * 独立配置，退回默认 → 端口永远开不出来。
+ *
+ * 这里保证一定给出一个**绝对路径**的独立配置目录，并把它建出来：
+ *   · 空 → 数据目录下的默认位置
+ *   · 相对路径 → 解析到数据目录下（不依赖进程当前目录，避免 Coo 换工作目录后漂走）
+ *   · 建不出来 → 回退默认位置，绝不因为建目录失败而阻断启动
+ * 导出是为了可测：这三种输入都要有确定的输出。
+ */
+export function resolveProfileDir(raw: string | undefined, dataDir: string): string {
+  const fallback = join(dataDir, 'bili-video-pro', 'browser');
+  const trimmed = String(raw ?? '').trim();
+  let dir = fallback;
+  if (trimmed) {
+    const abs = isAbsolute(trimmed) ? trimmed : resolvePath(dataDir, trimmed);
+    if (/^[a-zA-Z]:[\\/]|^\//.test(abs)) dir = abs;
+  }
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    dir = fallback;
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch {
+      /* 交给 Edge 自己报错 */
+    }
+  }
+  return dir;
+}
+
+/**
+ * Polls the DevTools version endpoint until it answers or the deadline passes.
+ * 2026-11-18：`gone`（启动器首进程已退出）不再是硬失败——Windows 上 Edge 会 fork 出真正
+ * 的浏览器进程后让首进程立刻退出，端口其实能通。是否成功只认 /json/version 有没有回答；
+ * 首进程退出只让超时信息更准确，不提前中止。这样既修了「打不开窗口」，又保留 20 秒兜底，
+ * 真起不来时照样报错，不会无限等。
+ */
+export async function waitForDevtools(browserURL: string, timeoutMs: number, launcherExited: () => boolean): Promise<void> {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
-    if (gone()) throw new Error('浏览器进程已退出');
     try {
       const r = await fetch(`${browserURL}/json/version`, { signal: AbortSignal.timeout(1500) });
       if (r.ok) return;
     } catch { /* not up yet */ }
     await new Promise((r) => setTimeout(r, 250));
   }
+  if (launcherExited()) throw new Error(`浏览器启动进程已退出，且 ${timeoutMs / 1000} 秒内没有开出调试端口`);
   throw new Error(`${timeoutMs / 1000} 秒内没有开出调试端口`);
 }
 

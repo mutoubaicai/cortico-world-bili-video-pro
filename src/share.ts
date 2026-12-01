@@ -30,7 +30,7 @@ const MIME_OF: Record<string, string> = {
 
 export interface ShareConfig {
   owner: { uid: string }
-  share: { enabled: boolean; dailyComments: number; mentionOwner: boolean }
+  share: { enabled: boolean; commentMode: 'off' | 'free' | 'must'; dailyComments: number; mentionOwner: boolean }
 }
 
 export interface ShareDeps {
@@ -79,15 +79,26 @@ export class Share {
     }
   }
 
+  /** 当前评论档位。off=不评论；free=自由（强引导不强制）；must=每条必评。 */
+  commentMode(): 'off' | 'free' | 'must' {
+    return this.deps.cfg.share.commentMode ?? 'free'
+  }
+
   /** 今天还能不能评论。返回 null 表示可以。 */
   blockReason(): string | null {
     const cfg = this.deps.cfg
-    if (!cfg.share.enabled) return '分享/评论没开（配置里 share.enabled=false）'
+    if (!cfg.share?.enabled) {
+      return '分享/评论没开：请到「设置 → 陪看(公共)」打开「允许分享/评论视频」开关（share.enabled）'
+    }
+    if (this.commentMode() === 'off') {
+      return '评论档位是「不评论」：到「设置 → 陪看(公共) → 评论档位」改成 自由评论/每条必评 才能评（commentMode=off）'
+    }
+    // dailyComments 是兼容旧配置的保留字段，已不再作为档位；仅当有人仍填了正数时留作安全阀。
     const used = this.state.day === this.today() ? this.state.comments : 0
     if (cfg.share.dailyComments > 0 && used >= cfg.share.dailyComments) {
-      return `今天评论额度用完了（${cfg.share.dailyComments} 次）`
+      return `今天评论数到了旧上限（${cfg.share.dailyComments} 次）。这个"每天最多评论几次"已不再使用：到「设置 → 陪看(公共) → 评论档位」选 自由评论/每条必评，或把「每天最多评论几次」改回 0`
     }
-    if (!this.deps.cookie().includes('bili_jct')) return '没有登录态（缺 bili_jct），发不了评论'
+    if (!this.deps.cookie().includes('bili_jct')) return '没有登录态（缺 bili_jct）：请先在陪看里登录 B 站再评论'
     return null
   }
 

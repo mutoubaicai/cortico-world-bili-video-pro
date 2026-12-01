@@ -48,6 +48,12 @@ export interface BiliVideoProConfigSection extends WorldSection {
     blackLuma: number;
     /** JPEG quality 0–1 of frames and grids. */
     jpegQuality: number;
+    /** 2026-11-07（学 dsh-see-now）：切点要尖峰、要不应期、要未来帧确认；无切点时靠积分 */
+    spikeRatio?: number;
+    refractorySec?: number;
+    confirmSec?: number;
+    confirmReturnHamming?: number;
+    integrateThreshold?: number;
   };
   /** The video's own danmaku, loaded from its history as the player does. */
   danmaku: {
@@ -102,9 +108,14 @@ export interface BiliVideoProConfigSection extends WorldSection {
   };
   /** 分享与评论。 */
   share: {
-    /** 允许桌宠在觉得有意思时分享/评论。 */
+    /** 总开关：关掉后 bvp_share 整个不注册。评论档位见 commentMode。 */
     enabled: boolean;
-    /** 每天最多评论几次（0=不限）。 */
+    /**
+     * 评论档位（2026-11-27）：off=不评论；free=自由评论（强引导但不强制）；must=每看一个视频都评。
+     * 取代原来「每天最多评论几条」的口径。
+     */
+    commentMode: 'off' | 'free' | 'must';
+    /** 兼容旧配置的保留字段，已不作为档位使用（恒 0）。 */
     dailyComments: number;
     /** 分享时是否在评论里 @ 主人。 */
     mentionOwner: boolean;
@@ -139,6 +150,8 @@ export interface BiliVideoProConfigSection extends WorldSection {
     enabled: boolean;
     /** 一次读取最多等多久。 */
     timeoutMs: number;
+    /** 主动轮询新回复/私信并推事件的间隔（分钟），范围 5-10，默认 10（低频降风险）。 */
+    notifyMinutes: number;
   };
   /** 本机结构化日志：只写在数据目录的 logs/ 里，不联网、不上报。 */
   logs: {
@@ -163,6 +176,12 @@ export const BILI_VIDEO_PRO_DEFAULTS: BiliVideoProConfigSection = {
     ratio: 0.618,
     dedupeHamming: 6,
     cutThreshold: 40,
+    // 2026-11-07 学 dsh-see-now：切点要尖峰、有不应期、要未来帧确认；无切点时靠积分出帧
+    spikeRatio: 2.5,
+    refractorySec: 0.4,
+    confirmSec: 0.5,
+    confirmReturnHamming: 6,
+    integrateThreshold: 120,
     blackLuma: 16,
     jpegQuality: 0.8,
   },
@@ -177,14 +196,14 @@ export const BILI_VIDEO_PRO_DEFAULTS: BiliVideoProConfigSection = {
   },
 
   owner: { uid: '' },
-  share: { enabled: false, dailyComments: 3, mentionOwner: true },
+  share: { enabled: true, commentMode: 'free', dailyComments: 0, mentionOwner: true },
   readPage: {
     enabled: true, maxChars: 8000, timeoutMs: 20000, useLogin: false,
     media: 'none', maxImages: 3, maxImageBytes: 2 * 1024 * 1024,
     loginDomains: 'tieba.baidu.com,zhihu.com,weibo.com',
     harvestCookies: true,
   },
-  inbox: { enabled: true, timeoutMs: 15000 },
+  inbox: { enabled: true, timeoutMs: 15000, notifyMinutes: 10 },
   logs: { enabled: true, minLevel: 'info' },
 };
 
@@ -202,9 +221,10 @@ export const BILI_VIDEO_PRO_CONFIG_GROUP: ConfigGroup = {
     description: '这三个场景都会用到的项：分享给谁、多久最多看一次、浏览器在哪儿。',
     properties: {
       [`${K}.owner.uid`]: { type: 'string', title: '特别关注的主人（B 站 UID）', 'x-hot': HOT, description: '填 B 站 UID（个人空间地址末尾的数字，不是 QQ 号）。程序会自己查昵称来 @——B 站只认昵称，不认 UID。留空则评论里不带他。' },
-      [`${K}.share.enabled`]: { type: 'boolean', title: '允许分享/评论视频', 'x-hot': HOT, description: '关掉后 bvp_share 会拒绝执行，桌宠也收不到分享提示。' },
-      [`${K}.share.dailyComments`]: { type: 'integer', title: '每天最多评论几次', minimum: 0, maximum: 50, 'x-suffix': '次', 'x-hot': HOT, description: '0 = 不限。' },
+      [`${K}.share.enabled`]: { type: 'boolean', title: '允许分享/评论视频', 'x-hot': HOT, description: '关掉后 bvp_share 整个不注册，桌宠也收不到分享提示。' },
+      [`${K}.share.commentMode`]: { type: 'string', enum: ['off', 'free', 'must'], title: '评论档位', 'x-hot': HOT, description: '不评论 / 自由评论（强引导但不强制）/ 每看一个视频必须评论。取代旧的「每天最多评论几次」。' },
       [`${K}.share.mentionOwner`]: { type: 'boolean', title: '评论时 @ 主人', 'x-hot': HOT, description: '仅在「允许分享」开着且上面 UID 非空时生效。' },
+      [`${K}.inbox.notifyMinutes`]: { type: 'integer', title: '新回复/私信提醒间隔', minimum: 5, maximum: 10, 'x-suffix': '分钟', 'x-hot': HOT, description: '每隔多久去查一次有没有新回复或私信，有就马上提醒桌宠去回。5-10 分钟之间，太勤容易被 B 站限流。' },
       [`${K}.common.minGapMinutes`]: { type: 'integer', title: '两次自己看至少隔', minimum: 0, maximum: 1440, 'x-suffix': '分钟', 'x-hot': HOT, description: '文字和画面共用这一个间隔，避免两种模式轮流刷。' },
       [`${K}.common.maxVideoMinutes`]: { type: 'integer', title: '最长看多少分钟的视频', minimum: 1, maximum: 600, 'x-suffix': '分钟', 'x-hot': HOT, description: '挑视频时只看不超过这个时长的；0 不设限。搜到的如果都超长，这一轮就跳过。' },
       [`${K}.logs.enabled`]: { type: 'boolean', title: '写本地日志', 'x-hot': HOT, description: '在数据目录的 logs/ 里记一份结构化日志，只给本地巡检用：不联网、不上报、不含视频正文和 cookie。功能悄悄坏掉时能从文件里看出是哪一步。' },
@@ -336,6 +356,11 @@ export const BILI_VIDEO_PRO_WATCH_FRAME_GROUP: ConfigGroup = {
       [`${K}.observe.cutThreshold`]: { type: 'number', title: '切换阈值', minimum: 5, maximum: 200, 'x-hot': HOT },
       [`${K}.observe.blackLuma`]: { type: 'number', title: '黑场亮度', minimum: 0, maximum: 64, 'x-hot': HOT },
       [`${K}.observe.jpegQuality`]: { type: 'number', title: 'JPEG 质量', minimum: 0.3, maximum: 1, 'x-hot': HOT },
+      [`${K}.observe.spikeRatio`]: { type: 'number', title: '切点尖峰倍数', minimum: 1.2, maximum: 6, 'x-hot': HOT, description: '切点要比前后帧高出这么多倍才算换镜头；调低更敏感（容易把前景动当切镜），调高更保守' },
+      [`${K}.observe.refractorySec`]: { type: 'number', title: '两刀最短间隔（秒）', minimum: 0, maximum: 3, 'x-hot': HOT, description: '同一处换镜不会连着切两帧' },
+      [`${K}.observe.confirmSec`]: { type: 'number', title: '回看确认（秒）', minimum: 0, maximum: 2, 'x-hot': HOT, description: '切点之后这么久内画面若回到旧样子，判成前景在动、不切' },
+      [`${K}.observe.confirmReturnHamming`]: { type: 'integer', title: '回看判定距离', minimum: 0, maximum: 20, 'x-hot': HOT, description: '回看时新旧帧相似到这个距离以内就算「回到原画面」' },
+      [`${K}.observe.integrateThreshold`]: { type: 'number', title: '无切点时积分阈值', minimum: 20, maximum: 400, 'x-hot': HOT, description: '一镜到底/慢运动的片子，变化累加到这么多才补一帧；调低出图更多' },
     },
   },
 }

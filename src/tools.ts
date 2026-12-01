@@ -22,6 +22,11 @@ export const BILI_VIDEO_PRO_TOOL_DECLS: readonly Decl[] = [
         fromSec: { type: 'number', minimum: 0, description: '起始秒，仅 frames 生效' },
         toSec: { type: 'number', minimum: 0, description: '结束秒，省略到片尾' },
         cells: { type: 'integer', minimum: 1, maximum: 9, description: '抽几格，默认 3' },
+        question: {
+          type: 'string',
+          description:
+            '这次要看懂的具体问题（必填）。没带它又没定过问题的，不给看；定过之后 7 天内的自动看片沿用。',
+        },
       },
       required: [],
     },

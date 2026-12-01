@@ -68,6 +68,30 @@ export const BILI_VIDEO_PRO: WorldDefinition<BiliVideoProConfigSection> = {
         },
         trigger: 'flush',
       },
+      {
+        type: 'bili-video-pro.note',
+        description: {
+          zh: '自己看完一个视频后推来的提醒:要不要写看片笔记,以及按评论档位引导要不要评论一句。',
+          en: 'After a self-watch: a reminder to consider a viewing note and, per comment mode, whether to leave a comment.',
+        },
+        trigger: 'flush',
+      },
+      {
+        type: 'bili-video-pro.weekly',
+        description: {
+          zh: '每周一次推来的提醒:翻一眼这周看的,挑三条真能拿出来用的;挑不出来也没事。',
+          en: 'Once a week: a reminder to look over what was watched and pick three genuinely useful things, if any.',
+        },
+        trigger: 'flush',
+      },
+      {
+        type: 'bili-video-pro.interaction',
+        description: {
+          zh: '有人回评论、@ 或发私信时主动推来:这是别人专门找桌宠说话,大概率要回一句(视频下用 bvp_share 评论,私信用 bvp_dm),只有广告/纯表情/没意义的可跳过。',
+          en: 'Pushed when someone replies, @-mentions or sends a DM: the pet should most likely reply (bvp_share comment under the video, bvp_dm for private), skipping only ads/emoji-only/meaningless ones.',
+        },
+        trigger: 'flush',
+      },
     ],
   },
 };
