@@ -114,6 +114,16 @@ export interface BiliVideoProConfigSection extends WorldSection {
      * 评论档位（2026-11-27）：off=不评论；free=自由评论（鱼觉得有意思才评，不追求每条）；must=每看一个视频都评。
      */
     commentMode: 'off' | 'free' | 'must';
+    /**
+     * 2026-12-02：回复评论的档位（管"别人回复鱼/鱼去回复别人"这类互动，不管自主评论）：
+     * off=不回复任何评论；free=自由选择是否回复（默认）；must=每条都必须回复。
+     */
+    replyMode: 'off' | 'free' | 'must';
+    /**
+     * 同一线程（同一人的来回对话）最多回复几次，默认 3；0 = 不限。
+     * 超限后鱼会向主人吐槽（措辞自己发挥），主人同意才再回。
+     */
+    replyMaxPerUser: number;
     /** 每天最多评论几条；0 = 不限。同一视频永远最多一条（硬闸，与这里无关）。 */
     dailyComments: number;
     /**
@@ -211,7 +221,7 @@ export const BILI_VIDEO_PRO_DEFAULTS: BiliVideoProConfigSection = {
   },
 
   owner: { uid: '' },
-  share: { enabled: true, commentMode: 'free', dailyComments: 0, commentMatch: '', commentAskOwner: false, mentionOwner: true },
+  share: { enabled: true, commentMode: 'free', replyMode: 'free', replyMaxPerUser: 3, dailyComments: 0, commentMatch: '', commentAskOwner: false, mentionOwner: true },
   readPage: {
     enabled: true, maxChars: 8000, timeoutMs: 20000, useLogin: false,
     media: 'none', maxImages: 3, maxImageBytes: 2 * 1024 * 1024,
@@ -240,7 +250,9 @@ export const BILI_VIDEO_PRO_CONFIG_GROUP: ConfigGroup = {
       [`${K}.share.commentMode`]: { type: 'string', enum: ['off', 'free', 'must'], title: '评论档位', 'x-hot': HOT, description: '不评论 / 自由评论（觉得有意思才评）/ 每看一个视频必须评论。' },
       [`${K}.share.dailyComments`]: { type: 'integer', title: '每天最多评论几次', minimum: 0, maximum: 50, 'x-suffix': '次', 'x-hot': HOT, description: '0 = 不限。同一视频永远最多一条，与这里无关。' },
       [`${K}.share.commentMatch`]: { type: 'string', title: '只在特定内容下评论（可选）', 'x-hot': HOT, description: '留空 = 不做内容匹配。填关键词（逗号分隔，任一命中即符合）或自然语言描述（如「讲编程的视频」）。先按标题/简介/字幕粗筛，没命中再语义判断，不符合的绝不评论。' },
-      [`${K}.share.commentAskOwner`]: { type: 'boolean', title: '评论前先请示主人', 'x-hot': HOT, description: '开时鱼想评论先推事件说明（看了什么/哪里有意思/想评什么），主人 bvp_approve 同意后才真正发。' },
+      [`${K}.share.commentAskOwner`]: { type: 'boolean', title: '评论前先请示主人', 'x-hot': HOT, description: '开时鱼想评论（含回复评论）先推事件说明（看了什么/哪里有意思/想评什么），主人 bvp_approve 同意后才真正发。' },
+      [`${K}.share.replyMode`]: { type: 'string', enum: ['off', 'free', 'must'], title: '回复评论档位', 'x-hot': HOT, description: '不回复任何评论 / 自由选择是否回复（默认）/ 每条都必须回复。只管互动回复，不管自主评论。' },
+      [`${K}.share.replyMaxPerUser`]: { type: 'integer', title: '同一人最多回复几次', minimum: 0, maximum: 20, 'x-suffix': '次', 'x-hot': HOT, description: '同一个来回对话线程最多回复几次，默认 3；0 = 不限。超限后鱼会向主人吐槽问要不要回。' },
       [`${K}.share.mentionOwner`]: { type: 'boolean', title: '评论时 @ 主人', 'x-hot': HOT, description: '仅在「允许分享」开着且上面 UID 非空时生效。' },
       [`${K}.inbox.notify`]: { type: 'boolean', title: '新回复/私信主动提醒', 'x-hot': HOT, description: '关（默认）= 不轮询不推事件，想看自己 bvp_inbox / bvp_dm 查；开 = 按下面的间隔轮询并推提醒。' },
       [`${K}.inbox.notifyMinutes`]: { type: 'integer', title: '新回复/私信提醒间隔', minimum: 5, maximum: 10, 'x-suffix': '分钟', 'x-hot': HOT, description: '每隔多久去查一次有没有新回复或私信，有就马上提醒桌宠去回。5-10 分钟之间，太勤容易被 B 站限流。' },

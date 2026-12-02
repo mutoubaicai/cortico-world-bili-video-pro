@@ -77,7 +77,12 @@ function csrfToken(jar: CookieJar): string {
   }
 }
 
-/** 私信 content 是 JSON 字符串（`{"content":"..."}`），也可能带图片之类的字段。 */
+/** 私信 content 是 JSON 字符串（`{"content":"..."}`），也可能带图片之类的字段。
+ *
+ * 2026-12-02（issue#1 YaYa-super）：msg_type=7 是「分享的视频卡片」，content 里有
+ * {title, author, id(=aid), thumb}——之前掉进 title 分支只回一行标题，看不出是分享、拿不到链接。
+ * 现在单独处理：textOf 给人话（带标题），readDmMessages 里再补 av 链接。
+ */
 function textOf(content: unknown, msgType?: number): string {
   let value = content;
   if (typeof content === 'string') {
@@ -89,6 +94,12 @@ function textOf(content: unknown, msgType?: number): string {
   }
   if (value && typeof value === 'object') {
     const rec = value as Record<string, unknown>;
+    if (msgType === 7) {
+      const title = typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : '';
+      const author = typeof rec.author === 'string' && rec.author.trim() ? rec.author.trim() : '';
+      if (title) return `[分享的视频]《${title}》${author ? ` UP：${author}` : ''}`;
+      return '[分享的视频]';
+    }
     for (const key of ['content', 'text', 'title', 'desc']) {
       const v = rec[key];
       if (typeof v === 'string' && v.trim()) return v.trim();
@@ -96,7 +107,6 @@ function textOf(content: unknown, msgType?: number): string {
     if (typeof rec.url === 'string') return '[图片]';
   }
   if (msgType === 2) return '[图片]';
-  if (msgType === 7) return '[表情]';
   return '';
 }
 
@@ -129,7 +139,7 @@ function reasonOfCode(code: unknown, message: unknown): string {
 /**
  * 2026-12-01（用户反馈William3212）：应援团/群聊会话也挂在 session_type=1 下，
  * 之前只挡 system_msg_type 和一个硬编码 id，漏了普通群聊——被当成用户私信主动回复。
- * 三层过滤：① 会话类型不是 1（个人）；② talker_id 是虚拟大数段（群/应援团分配 1e12 以上）；
+ * 三层过滤：① 会话类型不是 1（个人）；② talker_id 是虚拟段（群/应援团在 1e10 以上，实测群号 2.3e11）；
  * ③ last_msg 的 msg_type 是群消息类（>10，个人文本=1 图片=2 撤回=5 分享=7）。
  * 抽成纯函数导出，方便单测锁行为。
  */
@@ -144,7 +154,10 @@ export function filterDmEntries(raw: unknown[]): DmSession[] {
     const sessionType = Number(rec.session_type ?? 1);
     const msgType = Number(lastMsg.msg_type ?? 1);
     if (sessionType !== 1) continue;
-    if (talkerId > 1e12) continue;
+    // 2026-12-02 修正：阈值 1e12 挡不住应援团群号——实测群号在 2.3e11 段
+    //（William3212 的 issue：fans22XXXXX93 ≈ 2.29e11）。真实用户 UID 目前最大约 3e9，
+    // 阈值降到 1e10 依旧安全（0.3.3 用别的用户数据实测：2.3e11 群号被挡、9 位 UID 留下）。
+    if (talkerId > 1e10) continue;
     if (msgType > 10) continue;
     const system = Number(rec.system_msg_type ?? 0) > 0 || Boolean(rec.account_info === undefined && rec.talker_id === 844424930131964);
     items.push({
@@ -190,7 +203,9 @@ export async function readDmMessages(
   if (code !== 0) return { items: [], reason: reasonOfCode(body.code, body.message) };
   const data = body.data as Record<string, unknown> | undefined;
   const raw = data?.messages;
-  if (!Array.isArray(raw)) return { items: [], reason: '没拿到消息（可能登录态过期）' };
+  // 2026-12-02（issue#3）：到这一步 code 已是 0——没有 messages 多半是会话类型不对（群/应援团），
+  // 别再误报「登录态过期」让人白扫一次码。
+  if (!Array.isArray(raw)) return { items: [], reason: '这个会话没拿到消息（可能不是普通私信会话，比如群/应援团）' };
 
   const me = myUid(jar);
   const items: DmMessage[] = [];
@@ -200,7 +215,17 @@ export async function readDmMessages(
     const at = Number(rec.timestamp ?? 0) || 0;
     const sender = String(rec.sender_uid ?? '');
     const type = Number(rec.msg_type ?? 1);
-    const text = textOf(rec.content, type);
+    let text = textOf(rec.content, type);
+    // 2026-12-02（issue#1）：分享的视频卡片补上链接——content.id 就是 aid，av 链接 B 站直接认。
+    if (type === 7) {
+      let c: Record<string, unknown> | null = null;
+      try {
+        const raw2 = typeof rec.content === 'string' ? JSON.parse(rec.content) : rec.content;
+        c = raw2 && typeof raw2 === 'object' ? (raw2 as Record<string, unknown>) : null;
+      } catch { /* content 不是 JSON，卡片信息拿不到，只用 textOf 的标题 */ }
+      const aid = c ? Number(c.id ?? 0) : 0;
+      if (Number.isFinite(aid) && aid > 0) text += `\n   https://www.bilibili.com/video/av${aid}`;
+    }
     if (!text) continue;
     items.push({ at, mine: Boolean(me) && sender === me, text });
   }

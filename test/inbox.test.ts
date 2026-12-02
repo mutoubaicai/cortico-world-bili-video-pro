@@ -162,10 +162,13 @@ describe('readInbox', () => {
     const r = await readInbox(jarWith('SESSDATA=abc'), { max: 10, timeoutMs: 2000 })
     expect(r.reason).toBeUndefined()
     expect(r.items).toHaveLength(3)
-    expect(r.items[0]!.who).toBe('有人')
+    // 2026-12-02：加了按时间倒序（0 = 时间不明排最后）——正常条目（有 reply_time）排前
+    expect(r.items[0]!.who).toBe('木头白菜')
     expect(r.items[0]!.kind).toBe('reply')
-    expect(r.items[0]!.text).toBe('')
-    expect(r.items[0]!.link).toBeUndefined()
+    const broken = r.items.find((it) => it.who === '有人')
+    expect(broken).toBeTruthy()
+    expect(broken!.text).toBe('')
+    expect(broken!.link).toBeUndefined()
   })
 })
 

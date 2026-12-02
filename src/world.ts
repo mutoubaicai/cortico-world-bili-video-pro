@@ -610,7 +610,9 @@ export class BiliVideoProWorld implements World {
         const wantFrames = Number.isFinite(Number(a.frames)) && Number(a.frames) > 0 ? Number(a.frames) : undefined
         const bvid = typeof a.bvid === 'string' && /^BV[0-9A-Za-z]{10}$/.test(a.bvid.trim()) ? a.bvid.trim() : undefined
         const keyword = typeof a.keyword === 'string' && a.keyword.trim() ? a.keyword.trim() : undefined
-        const r = await (this.selfWatch?.watchNow(true, mode, wantFrames, '手动', { bvid, keyword, question: String(a.question ?? '').trim() || undefined, ...zoomOf(a) }) ?? Promise.resolve('自看未初始化'))
+        // 2026-12-02（issue#1）：手动指定 BV 也查已看清单——force 只在调用方明说时绕过去重。
+        const force = a.force === true
+        const r = await (this.selfWatch?.watchNow(force, mode, wantFrames, '手动', { bvid, keyword, force, question: String(a.question ?? '').trim() || undefined, ...zoomOf(a) }) ?? Promise.resolve('自看未初始化'))
         return { text: r }
       },
     };
@@ -1348,22 +1350,40 @@ export class BiliVideoProWorld implements World {
     const bvid = String(a.bvid ?? '').trim();
     const text = String(a.text ?? '').trim();
     if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) return { text: 'BV 号看起来不对。' };
-    // 2026-12-02：root 给了 = 回复别人的评论，是基本互动——不受档位/硬闸/每日上限/请示限制。
-    const root = Number.isFinite(Number(a.root)) && Number(a.root) > 0 ? Number(a.root) : undefined;
     const notes: string[] = [];
-    // 自主评论才看档位；回复不受限（off 档也放行回复）。
-    if (a.comment !== false && (root || this.share?.commentMode() !== 'off')) {
-      const r = await (this.share?.comment(
-        bvid,
-        text,
-        typeof a.image === 'string' ? a.image : undefined,
-        a.mention === true,
-        false,
-        root,
-      ) ?? Promise.resolve('分享模块没初始化'));
-      notes.push(r);
+    // 2026-12-02：root 给了 = 回复别人的评论。
+    const root = Number.isFinite(Number(a.root)) && Number(a.root) > 0 ? Number(a.root) : undefined;
+    // 2026-12-02 晚（主人定的回复闸）：回复走 replyMode 三档 + 每线程次数 + 超限吐槽。
+    if (root && a.comment !== false) {
+      const who = String(a.replyTo ?? '有人');
+      const threadRoot = Number.isFinite(Number(a.rootThread)) && Number(a.rootThread) > 0 ? Number(a.rootThread) : root;
+      const gate = this.share?.replyGate(threadRoot, root, who) ?? null;
+      if (gate === 'overlimit') {
+        // 彩蛋：超限不机械拒绝——推一条吐槽给主人，措辞由鱼自己发挥，问要不要回。
+        await this.host?.pushEvent({
+          type: 'bili-video-pro.interaction',
+          ts: nowIso(this.opts.timezone),
+          source: this.id,
+          origin: 'internal',
+          text: `那个 ${who} 又回复你了（这个对话里你已经回过 ${Number(this.cfg.share?.replyMaxPerUser ?? 3)} 次了）。`
+            + ` 这回他说：「${text.slice(0, 120)}」——要不要再回他一回，你说了算；不回也没关系，用 bvp_approve 的 action:"list" 能看到这条请求。`,
+          senderKey: 'bili-video-pro:notify',
+          meta: { kind: 'overlimit', bvid, root, threadRoot, who, text },
+        });
+        notes.push(`已到回复上限（${Number(this.cfg.share?.replyMaxPerUser ?? 3)} 次），这条没发；已跟主人提了一嘴，他点头你再回。`);
+      } else if (gate) {
+        notes.push(gate);
+      } else {
+        // 可回：请示开着时走 pending（回复也请示），否则直接发并记账。
+        const askOwner = this.cfg.share?.commentAskOwner === true;
+        const r = askOwner
+          ? (() => { this.share?.addPending(`${bvid}#reply${root}`, text); return '评论前要先问主人（commentAskOwner 开着）：这条回复已登记待批——转给主人请示，他 bvp_approve { bvid } 放行（bvid 填这条待批的标识）才真正发出去。' })()
+          : await (this.share?.comment(bvid, text, undefined, a.mention === true, false, root) ?? Promise.resolve('分享模块没初始化'));
+        if (!askOwner && r.includes('已评论')) this.share?.markReplied(threadRoot, root, who);
+        notes.push(r);
+      }
     }
-    if (a.tell !== false && this.host) {
+    if (a.tell !== false && this.host && !root) {
       const last = this.selfWatch?.status?.();
       const title = last?.lastBvid === bvid ? last.lastTitle : null;
       await this.host.pushEvent({

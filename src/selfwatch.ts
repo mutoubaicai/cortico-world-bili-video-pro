@@ -342,7 +342,7 @@ export class SelfWatch {
     mode?: SelfWatchMode,
     wantFrames?: number,
     purpose = '手动',
-    opts: ZoomRequest & { bvid?: string; keyword?: string } = {},
+    opts: ZoomRequest & { bvid?: string; keyword?: string; force?: boolean } = {},
   ): Promise<string> {
     if (this.busy) return '正在看，等这一轮结束。'
     // 2026-11-08（主人定）：看之前先定一个问题，否则就是「为了看而看」。
@@ -365,7 +365,7 @@ export class SelfWatch {
     }
     this.busy = true
     try {
-      return await this.runOnce(target, wantFrames, purpose, opts)
+      return await this.runOnce(target, wantFrames, purpose, { ...opts, force })
     } catch (err) {
       this.lastError = String(err).slice(0, 200)
       this.deps.log.warn(`自看失败：${this.lastError}`)
@@ -410,7 +410,7 @@ export class SelfWatch {
     mode: 'text' | 'frames',
     wantFrames: number | undefined,
     purpose: string,
-    opts: ZoomRequest & { bvid?: string; keyword?: string } = {},
+    opts: ZoomRequest & { bvid?: string; keyword?: string; force?: boolean } = {},
   ): Promise<string> {
     // ① 指定了 BV 号：直接看这一条（主人点名，或她自己挑中）
     if (opts.bvid) {
@@ -421,6 +421,15 @@ export class SelfWatch {
         const maxMinutes = Number(this.deps.cfg.common?.maxVideoMinutes ?? 30)
         if (maxMinutes > 0 && info.duration > maxMinutes * 60) {
           return `这条 ${Math.round(info.duration / 60)} 分钟，超过「最长 ${maxMinutes} 分钟」的限制，没看。`
+        }
+        // 2026-12-02（issue#1 YaYa-super）：指定 BV 也要查已看清单——去重不该只在关键词路径生效。
+        // 同 bvid 或同标题指纹（重投/换号）都算看过；真想重看，调用方带 force。
+        if (!opts.force) {
+          const watched = new Set(this.state.watched ?? [])
+          const fps = new Set((this.state.fingerprints ?? []).map((k: string) => k))
+          if (watched.has(opts.bvid) || fps.has(titleKey(info.title))) {
+            return `这条看过了（${info.title}）。要看就再说一次并带 force=true。`
+          }
         }
         return await this.watchOne({ bvid: opts.bvid, title: info.title, owner: info.owner, duration: info.duration }, mode, wantFrames, purpose, opts.keyword ?? '', opts)
       } catch (err) {

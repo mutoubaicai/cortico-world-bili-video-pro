@@ -12,6 +12,8 @@ import type { CookieJar } from './login.ts';
 
 const API = 'https://api.bilibili.com';
 const REPLY_URL = `${API}/x/msgfeed/reply?platform=web&build=0&mobi_app=web`;
+/** 2026-12-02（issue#1）：「@我的」是另一个接口，之前只读 reply 导致 @ 通知整栏看不到。 */
+const AT_URL = `${API}/x/msgfeed/at?platform=web&build=0&mobi_app=web`;
 const UNREAD_URL = `${API}/x/msgfeed/unread`;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 /** 前台地址要 Referer，少了会被当成爬虫。 */
@@ -252,9 +254,10 @@ export async function readInbox(
   const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? Math.round(opts.timeoutMs) : 15000;
   const headers: Record<string, string> = { 'User-Agent': UA, Referer: REFERER, Origin: 'https://www.bilibili.com', Cookie: cookie };
 
-  // 两个接口一起发：未读数不该等通知列表回来才去问
-  const [feed, unreadFeed] = await Promise.allSettled([
+  // 三个接口一起发：未读数不该等通知列表回来才去问
+  const [feed, atFeed, unreadFeed] = await Promise.allSettled([
     getJson(REPLY_URL, headers, timeoutMs),
+    getJson(AT_URL, headers, timeoutMs),
     getJson(UNREAD_URL, headers, timeoutMs),
   ]);
 
@@ -272,7 +275,30 @@ export async function readInbox(
   // code=0 但 data 是空的（连 items 都没有）：多半是登录态没带上
   if (!data || !Array.isArray(raw)) return { items: [], unread: 0, reason: '没登录，读不到回复' };
 
-  const items = raw.filter((entry) => asRecord(entry) !== null).map(parseItem).slice(0, max);
+  const items = raw.filter((entry) => asRecord(entry) !== null).map(parseItem);
+
+  // 2026-12-02（issue#1 YaYa-super）：补「@我的」——之前只请求 reply，@ 通知整栏读不到。
+  // at 条目的 item.type 也常是 "reply"，不能按 type 判 kind，靠接口来源标 'at'。
+  if (atFeed.status === 'fulfilled') {
+    const aBody = asRecord(atFeed.value) ?? {};
+    if (num(aBody.code) === 0) {
+      const aData = asRecord(aBody.data);
+      const aRaw = aData?.items;
+      if (Array.isArray(aRaw)) {
+        for (const entry of aRaw) {
+          const rec = asRecord(entry);
+          if (!rec) continue;
+          const parsed = { ...parseItem(entry), kind: 'at' as const, isReplyToMe: true };
+          // 去重：同 who+when+text 的回复条目可能和 @ 条目重复出现
+          if (!items.some((it) => it.when === parsed.when && it.text === parsed.text && it.who === parsed.who)) {
+            items.push(parsed);
+          }
+        }
+      }
+    } // at 接口失败不挡主列表：@ 读不到就当这次没有，别为它把整栏弄挂
+  }
+  items.sort((a, b) => b.when - a.when);
+  const trimmed = items.slice(0, max);
 
   let unread: number | undefined;
   if (unreadFeed.status === 'fulfilled') {
@@ -281,7 +307,7 @@ export async function readInbox(
   }
   // 未读接口没读成才退而求其次：通知列表偶尔也带一个 unread 字段
   if (unread === undefined) unread = num(data.unread) ?? 0;
-  return { items, unread: Math.max(0, Math.round(unread)) };
+  return { items: trimmed, unread: Math.max(0, Math.round(unread)) };
 }
 
 /* ---------- 回执 ---------- */

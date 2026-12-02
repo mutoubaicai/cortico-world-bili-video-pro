@@ -38,6 +38,10 @@ export interface ShareConfig {
     commentMatch?: string
     /** 评论前请示主人。 */
     commentAskOwner?: boolean
+    /** 回复评论档位：off=不回复；free=自由；must=每条都回。 */
+    replyMode?: 'off' | 'free' | 'must'
+    /** 同一线程最多回复几次，0=不限。 */
+    replyMaxPerUser?: number
     mentionOwner: boolean
   }
 }
@@ -58,6 +62,13 @@ interface ShareState {
   done?: string[]
   /** 2026-12-02：请示主人、等待批准的评论（bvid -> 想评的内容）。主人 bvp_approve 后发出。 */
   pending?: Record<string, string>
+  /**
+   * 2026-12-02：回复对话线程（跨天保留）。
+   * key = 线程标识（root rpid），value = { who, count }——count 是鱼在这个线程里已经回过的次数。
+   * 每条针对鱼的回复鱼只回一次：回过的 rpid 记进 replied，再来同一条不重复回。
+   */
+  threads?: Record<string, { who: string; count: number }>
+  replied?: string[]
 }
 
 export class Share {
@@ -77,9 +88,9 @@ export class Share {
     try {
       const raw = JSON.parse(readFileSync(this.file, 'utf8')) as ShareState
       if (raw.day !== this.today()) {
-        // 2026-12-02：跨天清每日计数/已评列表，但 pending 保留——
-        // 昨天请示的评论可能今天主人才批准，清了主人 approve 会扑空。
-        return { day: this.today(), comments: 0, done: [], pending: raw.pending ?? {} }
+        // 2026-12-02：跨天清每日计数/已评列表；pending 和回复线程保留——
+        // 昨天请示的评论可能今天主人才批准，对话线程也可能跨天继续。
+        return { day: this.today(), comments: 0, done: [], pending: raw.pending ?? {}, threads: raw.threads ?? {}, replied: raw.replied ?? [] }
       }
       return { done: [], pending: {}, ...raw }
     } catch {
@@ -139,6 +150,45 @@ export class Share {
     delete pend[bvid]
     this.save()
     return text
+  }
+
+  /**
+   * 2026-12-02：回复评论的闸。返回 null = 可以回；字符串 = 挡下（回执给人话）；'overlimit' = 线程次数到顶。
+   * 参数：threadRoot = 对话线程的根（鱼自己的根评论 rpid，或被回复链的顶端——同一串对话它不变）；
+   *      msgRpid = 这次要回的那条消息的 rpid（每条只回一次按它记）。
+   * 规则（主人定的边界）：
+   *   - replyMode 三档：off 全挡；must 每条都该回；free 交给鱼自己判断。
+   *   - 每条针对鱼的回复只回一次：replied 里有这条 msgRpid 的，挡。
+   *   - 同一线程最多 replyMaxPerUser 次（默认 3）：超限返回 'overlimit'，由调用方推吐槽给主人。
+   */
+  replyGate(threadRoot: number, msgRpid: number, who: string): string | null {
+    const cfg = this.deps.cfg
+    if (!cfg.share?.enabled) return '分享/评论没开：请到「设置 → 陪看(公共)」打开「允许分享/评论视频」开关'
+    if ((cfg.share.replyMode ?? 'free') === 'off') return '回复档位是「不回复」：到「设置 → 陪看(公共) → 回复评论档位」改成 自由/每条必回（replyMode=off）'
+    if ((this.state.replied ?? []).includes(String(msgRpid))) {
+      return '这条回复已经回过了（每条针对你的回复只回一次）'
+    }
+    const max = Number(cfg.share.replyMaxPerUser ?? 3)
+    const thread = this.state.threads?.[String(threadRoot)]
+    if (max > 0 && thread && thread.count >= max) return 'overlimit'
+    return null
+  }
+
+  /** 回复发出后记账：线程 +1、这条消息记已回。 */
+  markReplied(threadRoot: number, msgRpid: number, who: string): void {
+    const tkey = String(threadRoot)
+    const threads = this.state.threads ?? {}
+    const t = threads[tkey] ?? { who, count: 0 }
+    t.count += 1
+    threads[tkey] = t
+    // 只留最近 100 个线程，防无限膨胀
+    const keys = Object.keys(threads)
+    if (keys.length > 100) for (const k of keys.slice(0, keys.length - 100)) delete threads[k]
+    this.state.threads = threads
+    const replied = this.state.replied ?? []
+    replied.push(String(msgRpid))
+    this.state.replied = replied.slice(-300)
+    this.save()
   }
 
   /**
