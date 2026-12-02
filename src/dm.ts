@@ -126,18 +126,14 @@ function reasonOfCode(code: unknown, message: unknown): string {
 
 /* ---------- 读会话列表 ---------- */
 
-export async function listDmSessions(jar: CookieJar, opts: { max: number; timeoutMs: number }): Promise<DmListResult> {
-  const hdrs = headers(jar);
-  if (!hdrs) return { items: [], reason: '没登录，读不到私信' };
-  const url =
-    `${VC}/session_svr/v1/session_svr/get_sessions?session_type=1&group_id=0&sort_rule=2&build=0&mobi_app=web`;
-  const body = await getJson(url, hdrs, opts.timeoutMs);
-  const code = Number(body.code ?? 0);
-  const data = body.data as Record<string, unknown> | undefined;
-  const raw = data?.session_list;
-  if (code !== 0) return { items: [], reason: reasonOfCode(body.code, body.message) };
-  if (!Array.isArray(raw)) return { items: [], reason: '没登录，读不到私信' };
-
+/**
+ * 2026-12-01（用户反馈William3212）：应援团/群聊会话也挂在 session_type=1 下，
+ * 之前只挡 system_msg_type 和一个硬编码 id，漏了普通群聊——被当成用户私信主动回复。
+ * 三层过滤：① 会话类型不是 1（个人）；② talker_id 是虚拟大数段（群/应援团分配 1e12 以上）；
+ * ③ last_msg 的 msg_type 是群消息类（>10，个人文本=1 图片=2 撤回=5 分享=7）。
+ * 抽成纯函数导出，方便单测锁行为。
+ */
+export function filterDmEntries(raw: unknown[]): DmSession[] {
   const items: DmSession[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
@@ -145,11 +141,7 @@ export async function listDmSessions(jar: CookieJar, opts: { max: number; timeou
     const talkerId = Number(rec.talker_id ?? 0);
     if (!Number.isFinite(talkerId) || talkerId <= 0) continue;
     const lastMsg = (rec.last_msg ?? {}) as Record<string, unknown>;
-    // 2026-12-01（用户反馈William3212）：应援团/群聊会话也挂在 session_type=1 下，
-    // 之前只挡 system_msg_type 和一个硬编码 id，漏了普通群聊——被当成用户私信主动回复。
-    // 三层过滤：① 会话类型不是 1（个人）；② talker_id 是虚拟大数段（群/应援团分配 1e12 以上）；
-    // ③ last_msg 的 msg_type 是群消息类（>10，个人文本=1 图片=2 撤回=5 分享=7）。
-    const sessionType = Number((rec as any).session_type ?? 1);
+    const sessionType = Number(rec.session_type ?? 1);
     const msgType = Number(lastMsg.msg_type ?? 1);
     if (sessionType !== 1) continue;
     if (talkerId > 1e12) continue;
@@ -164,6 +156,21 @@ export async function listDmSessions(jar: CookieJar, opts: { max: number; timeou
     });
   }
   items.sort((a, b) => b.lastAt - a.lastAt);
+  return items;
+}
+
+export async function listDmSessions(jar: CookieJar, opts: { max: number; timeoutMs: number }): Promise<DmListResult> {
+  const hdrs = headers(jar);
+  if (!hdrs) return { items: [], reason: '没登录，读不到私信' };
+  const url =
+    `${VC}/session_svr/v1/session_svr/get_sessions?session_type=1&group_id=0&sort_rule=2&build=0&mobi_app=web`;
+  const body = await getJson(url, hdrs, opts.timeoutMs);
+  const code = Number(body.code ?? 0);
+  const data = body.data as Record<string, unknown> | undefined;
+  const raw = data?.session_list;
+  if (code !== 0) return { items: [], reason: reasonOfCode(body.code, body.message) };
+  if (!Array.isArray(raw)) return { items: [], reason: '没登录，读不到私信' };
+  const items = filterDmEntries(raw);
   return { items: items.slice(0, Math.max(1, Math.min(20, opts.max))) };
 }
 

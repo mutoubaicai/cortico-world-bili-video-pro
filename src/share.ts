@@ -30,7 +30,16 @@ const MIME_OF: Record<string, string> = {
 
 export interface ShareConfig {
   owner: { uid: string }
-  share: { enabled: boolean; commentMode: 'off' | 'free' | 'must'; dailyComments: number; mentionOwner: boolean }
+  share: {
+    enabled: boolean
+    commentMode: 'off' | 'free' | 'must'
+    dailyComments: number
+    /** 只在特定内容下评论：空=不匹配；关键词或自然语言描述。 */
+    commentMatch?: string
+    /** 评论前请示主人。 */
+    commentAskOwner?: boolean
+    mentionOwner: boolean
+  }
 }
 
 export interface ShareDeps {
@@ -45,6 +54,10 @@ export interface ShareDeps {
 interface ShareState {
   day: string
   comments: number
+  /** 2026-12-02：今天已评过的 bvid（含请示待批的），同一视频永远最多一条。 */
+  done?: string[]
+  /** 2026-12-02：请示主人、等待批准的评论（bvid -> 想评的内容）。主人 bvp_approve 后发出。 */
+  pending?: Record<string, string>
 }
 
 export class Share {
@@ -63,9 +76,14 @@ export class Share {
   private load(): ShareState {
     try {
       const raw = JSON.parse(readFileSync(this.file, 'utf8')) as ShareState
-      return raw.day === this.today() ? raw : { day: this.today(), comments: 0 }
+      if (raw.day !== this.today()) {
+        // 2026-12-02：跨天清每日计数/已评列表，但 pending 保留——
+        // 昨天请示的评论可能今天主人才批准，清了主人 approve 会扑空。
+        return { day: this.today(), comments: 0, done: [], pending: raw.pending ?? {} }
+      }
+      return { done: [], pending: {}, ...raw }
     } catch {
-      return { day: this.today(), comments: 0 }
+      return { day: this.today(), comments: 0, done: [], pending: {} }
     }
   }
 
@@ -79,13 +97,56 @@ export class Share {
     }
   }
 
-  /** 当前评论档位。off=不评论；free=自由（强引导不强制）；must=每条必评。 */
+  /** 当前评论档位。off=不评论；free=自由（觉得有意思才评）；must=每条必评。 */
   commentMode(): 'off' | 'free' | 'must' {
     return this.deps.cfg.share.commentMode ?? 'free'
   }
 
-  /** 今天还能不能评论。返回 null 表示可以。 */
-  blockReason(): string | null {
+  /** 这个视频今天评过没有（含待批）。同一视频永远最多一条——硬闸，不靠模型自觉。 */
+  alreadyDone(bvid: string): boolean {
+    const done = this.state.done ?? []
+    return done.includes(bvid) || Boolean(this.state.pending?.[bvid])
+  }
+
+  /** 记一条已评（发出成功后调）。 */
+  markDone(bvid: string): void {
+    const done = this.state.done ?? []
+    if (!done.includes(bvid)) done.push(bvid)
+    this.state.done = done.slice(-200)
+    if (this.state.pending) delete this.state.pending[bvid]
+    this.state.comments = (this.state.comments ?? 0) + 1
+    this.save()
+  }
+
+  /** 登记一条待主人批准的评论。 */
+  addPending(bvid: string, text: string): void {
+    this.state.pending = this.state.pending ?? {}
+    this.state.pending[bvid] = text
+    this.save()
+  }
+
+  /** 待批列表（给 bvp_approve list 用）。 */
+  pendingList(): Array<{ bvid: string; text: string }> {
+    return Object.entries(this.state.pending ?? {}).map(([bvid, text]) => ({ bvid, text }))
+  }
+
+  /** 主人批准：取出待发内容并标记，返回要发的文本；没登记过返回 null。 */
+  approve(bvid: string): string | null {
+    const pend = this.state.pending
+    if (!pend) return null
+    const text = pend[bvid]
+    if (!text) return null
+    delete pend[bvid]
+    this.save()
+    return text
+  }
+
+  /**
+   * 今天还能不能自主评论（bvid 给了就同时查"这视频评过没"）。返回 null 表示可以。
+   * 2026-12-02 主人定的边界：这些限制只管「自主评论」——回复别人的评论是基本互动，不受
+   * 档位/每日上限/每视频一条的约束（见 comment() 的 root 参数）。
+   */
+  blockReason(bvid?: string): string | null {
     const cfg = this.deps.cfg
     if (!cfg.share?.enabled) {
       return '分享/评论没开：请到「设置 → 陪看(公共)」打开「允许分享/评论视频」开关（share.enabled）'
@@ -93,10 +154,13 @@ export class Share {
     if (this.commentMode() === 'off') {
       return '评论档位是「不评论」：到「设置 → 陪看(公共) → 评论档位」改成 自由评论/每条必评 才能评（commentMode=off）'
     }
-    // dailyComments 是兼容旧配置的保留字段，已不再作为档位；仅当有人仍填了正数时留作安全阀。
+    if (bvid && this.alreadyDone(bvid)) {
+      return '这个视频已经评过/在等主人批准了（每个视频最多一条自主评论；回复别人的评论不受此限）'
+    }
+    // 2026-12-02：dailyComments 复活为真上限，0 = 不限。
     const used = this.state.day === this.today() ? this.state.comments : 0
     if (cfg.share.dailyComments > 0 && used >= cfg.share.dailyComments) {
-      return `今天评论数到了旧上限（${cfg.share.dailyComments} 次）。这个"每天最多评论几次"已不再使用：到「设置 → 陪看(公共) → 评论档位」选 自由评论/每条必评，或把「每天最多评论几次」改回 0`
+      return `今天自主评论数到了上限（${cfg.share.dailyComments} 次）：到「设置 → 陪看(公共) → 每天最多评论几次」调高，或改成 0 = 不限`
     }
     if (!this.deps.cookie().includes('bili_jct')) return '没有登录态（缺 bili_jct）：请先在陪看里登录 B 站再评论'
     return null
@@ -105,14 +169,38 @@ export class Share {
   /**
    * 发一条评论。imagePath 给了就先把图传上去，再把图挂进评论里。
    * 传图失败不挡文字评论：照常发文字，返回值里说明图没带上。
+   *
+   * 2026-12-02 主人定的边界：root（根评论 rpid）给了 = 这是「回复别人的评论」，
+   * 不走自主评论那套限制（档位 off/每视频一条/每日上限/请示都不挡）——回复是基本互动。
    */
-  async comment(bvid: string, text: string, imagePath?: string, mentionOwner?: boolean): Promise<string> {
+  async comment(bvid: string, text: string, imagePath?: string, mentionOwner?: boolean, viaApproval = false, root?: number): Promise<string> {
     const started = Date.now()
-    const blocked = this.blockReason()
-    if (blocked) {
-      this.deps.ev({ ev: 'share.fail', lvl: 'warn', code: 'EBLOCKED', where: 'reply/add', note: blocked })
-      return blocked
+    if (!root) {
+      // 只有自主评论才走档位/硬闸/每日上限/请示这一整套。
+      const blocked = this.blockReason(bvid)
+      if (blocked) {
+        this.deps.ev({ ev: 'share.fail', lvl: 'warn', code: 'EBLOCKED', where: 'reply/add', note: blocked })
+        return blocked
+      }
+      const trimmed0 = text.trim().slice(0, 500)
+      if (!trimmed0) {
+        this.deps.ev({ ev: 'share.fail', lvl: 'warn', code: 'EEMPTY', where: 'reply/add', note: '评论内容是空的' })
+        return '评论内容是空的'
+      }
+      // 请示模式——先登记待批，等主人 bvp_approve，不直接发。
+      // viaApproval=true 是主人批准后的放行路径，不再二次请示。
+      if (this.deps.cfg.share?.commentAskOwner && !viaApproval) {
+        this.addPending(bvid, trimmed0)
+        this.deps.ev({ ev: 'share.ask', where: 'reply/add', note: bvid })
+        return [
+          '评论前要先问主人（commentAskOwner 开着）。想说的内容我已经记下了：',
+          `《想评 ${bvid}》：${trimmed0}`,
+          '把这段转给主人请示——主人同意后用 bvp_approve { bvid } 放行，那时才真正发出去。主人没同意前别再评这条。',
+        ].join('\n')
+      }
     }
+
+    // 回复路径（root 给了）在这里统一 trim；自主评论路径上面已经 trim 过（trimmed0）。
     const trimmed = text.trim().slice(0, 500)
     if (!trimmed) {
       this.deps.ev({ ev: 'share.fail', lvl: 'warn', code: 'EEMPTY', where: 'reply/add', note: '评论内容是空的' })
@@ -154,6 +242,11 @@ export class Share {
 
     const body = new URLSearchParams({ oid: String(aid), type: '1', message, csrf, plat: '1' })
     if (pictureField) body.set('pictures', pictureField)
+    // 2026-12-02：回复别人的评论——B 站接口带 root（根评论 rpid）/parent（被回复那条）。
+    if (root) {
+      body.set('root', String(root))
+      body.set('parent', String(root))
+    }
     const res = await fetch('https://api.bilibili.com/x/v2/reply/add', {
       method: 'POST',
       headers: {
@@ -174,8 +267,8 @@ export class Share {
       data?: { rpid?: number; reply?: { content?: { members?: Array<{ mid?: string }> } } }
     }
     if (j.code === 0) {
-      this.state.comments = (this.state.day === this.today() ? this.state.comments : 0) + 1
-      this.save()
+      // 只有自主评论计入每日上限/每视频一条；回复别人的不计。
+      if (!root) this.markDone(bvid)
       this.deps.ev({
         ev: 'share.comment',
         ms: Date.now() - started,

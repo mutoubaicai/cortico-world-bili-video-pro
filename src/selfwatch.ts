@@ -133,6 +133,8 @@ export class SelfWatch {
   private readonly seenFile: string
   private readonly framesDir: string
   private nextAt: Record<'text' | 'frames', number> = { text: 0, frames: 0 }
+  /** 2026-12-02：最近一次自看的视频文字信息（标题/简介/字幕），评论内容匹配的粗筛原料。 */
+  private lastDetailsText = ''
   private lastError: string | null = null
   private readonly details: VideoDetailsClient
 
@@ -414,6 +416,8 @@ export class SelfWatch {
     if (opts.bvid) {
       try {
         const info = await this.details.fetch(opts.bvid)
+        // 2026-12-02：这条路径也要刷新匹配原料，否则 commentMatch 会拿上一次视频的信息判断——张冠李戴。
+        this.lastDetailsText = renderDetails(info)
         const maxMinutes = Number(this.deps.cfg.common?.maxVideoMinutes ?? 30)
         if (maxMinutes > 0 && info.duration > maxMinutes * 60) {
           return `这条 ${Math.round(info.duration / 60)} 分钟，超过「最长 ${maxMinutes} 分钟」的限制，没看。`
@@ -475,6 +479,8 @@ export class SelfWatch {
       const info = await this.details.fetch(video.bvid)
       duration = info.duration || duration
       detailsText = renderDetails(info)
+      // 2026-12-02：留给评论内容匹配用（标题/简介/字幕的粗筛原料）。
+      this.lastDetailsText = detailsText
     } catch (err) {
       this.deps.log.warn(`拉取视频文字信息失败：${String(err).slice(0, 80)}`)
     }
@@ -515,17 +521,35 @@ export class SelfWatch {
 
     // 2026-11-07（B2，他定的）：只提醒，不强制 —— 写不写由她自己决定
     const commentMode = this.deps.cfg.share?.commentMode ?? 'free'
-    // 2026-11-27：评论档位决定看片后的引导语。off 不提评论；must 明确要评；free 强引导但不强制。
+    // 2026-12-02：内容匹配——commentMatch 非空时只评符合指定内容的视频。
+    // 第一层（代码粗筛）：标题/简介/字幕命中任一关键词 → 直接算符合，不走第二层。
+    // 第二层（模型精判）：粗筛没命中的，让鱼自己总结内容再判断符不符合——文案里给判据。
+    const matchSpec = String(this.deps.cfg.share?.commentMatch ?? '').trim()
+    const haystack = `${video.title} ${this.lastDetailsText ?? ''}`
+    const keywords = matchSpec ? matchSpec.split(/[,，、;；]/).map((s) => s.trim()).filter(Boolean) : []
+    const keywordHit = keywords.length > 0 && keywords.some((k) => haystack.includes(k))
+    const matchVerdict = !matchSpec
+      ? 'none'
+      : keywordHit
+        ? 'hit'
+        : 'ask'
+    const matchHint = matchVerdict === 'hit'
+      ? '\n（这条命中了「只在特定内容下评论」的关键词，符合条件，想评就评。）'
+      : matchVerdict === 'ask'
+        ? `\n（这条设了「只在特定内容下评论」：${matchSpec}。先一句话总结这条讲了什么，再判断符不符合——符合才评，不符合就不评，别硬凑。）`
+        : ''
+    // 2026-12-02：free 档文案改口径——觉得有意思才评，不追求数量。
     const commentHint = commentMode === 'off'
       ? ''
       : commentMode === 'must'
         ? '\n（这个视频评一条再走：用 bvp_share 在评论区留一句你真想到的，一两句、像人说话、别贴链接。这是设的「每条必评」档。）'
-        : '\n（想想这条能不能留一句有价值的评论——能就想一句用 bvp_share 发出来，别默默划走；实在没话可说才跳过。）'
+        : '\n（觉得这条有意思才评：真有什么想说的就用 bvp_share 留一句，一两句、像人说话、别贴链接；没意思就跳过，不用勉强。）'
     const noteHint =
       '\n（想记就记：work/学习/看片笔记.md 里三行——看的什么 · 学到什么（结论+依据第几分几秒/第几楼）· 存疑。不想记也行，这条只是提醒。）' +
       '\n（顺带一句：下回想看之前，先问自己「这条要弄清的具体是什么」，比漫无目的地看看有用。）' +
       (mode === 'text' ? '\n（评论里如果有一两条真给了信息的，留意它跟视频说的是一回事还是不一样。）' : '') +
-      commentHint
+      commentHint +
+      matchHint
     try {
       // 消遣看就不推这条（她明说过只是想乐一下）
       if (this.state.leisure) return `看了《${video.title}》（消遣，不催笔记）`

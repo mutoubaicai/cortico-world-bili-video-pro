@@ -28,6 +28,6 @@ describe('config section', () => {
     // 「回复我的」是评论的附属能力，默认开、不单独成组，用户不用调
     expect(declared).not.toContain(`${SECTION}inbox.enabled`)
     expect(declared).not.toContain(`${SECTION}inbox.timeoutMs`)
-    expect(BILI_VIDEO_PRO_DEFAULTS.inbox).toEqual({ enabled: true, timeoutMs: 15000, notifyMinutes: 10 })
+    expect(BILI_VIDEO_PRO_DEFAULTS.inbox).toEqual({ enabled: true, timeoutMs: 15000, notify: false, notifyMinutes: 10 })
   })
 })

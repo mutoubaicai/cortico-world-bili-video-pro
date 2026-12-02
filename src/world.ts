@@ -180,8 +180,8 @@ export class BiliVideoProWorld implements World {
     // the browser window is opened on purpose: from the WebUI, by the bot's tool, or by the first page tool
     this.pollTimer = setInterval(() => { void this.poll(); }, POLL_MS);
     this.pollTimer.unref?.();
-    // 2026-11-27：主动互动提醒。inbox 关掉就不注册；间隔限制在 5-10 分钟，太勤会被 B 站限流。
-    if (this.cfg.inbox?.enabled !== false) {
+    // 2026-12-02：主动提醒默认关（inbox.notify），开了才轮询；间隔 5-10 分钟。
+    if (this.cfg.inbox?.enabled !== false && this.cfg.inbox?.notify === true) {
       const minutes = clampInt(this.cfg.inbox?.notifyMinutes, 10, 5, 10);
       this.notifier = new Notifier({
         jar: this.jar,
@@ -603,6 +603,7 @@ export class BiliVideoProWorld implements World {
       bvp_read_page: (a) => this.readPageTool(a),
       bvp_inbox: (a) => this.inboxTool(a),
     bvp_dm: (a) => this.dmTool(a),
+      bvp_approve: (a) => this.approveTool(a),
       bvp_share: async (a) => this.shareVideo(a),
       bvp_watch_now: async (a) => {
         const mode = a.mode === 'frames' ? 'frames' : a.mode === 'text' ? 'text' : undefined
@@ -1169,6 +1170,32 @@ export class BiliVideoProWorld implements World {
   }
 
   /**
+   * 2026-12-02：批准/拒绝一条待发的评论（commentAskOwner 开着时的放行闸）。
+   * list 看待批的；approve 取出登记的内容并直接发出；reject 清掉。
+   */
+  private async approveTool(args: Args): Promise<ToolOutcome> {
+    const action = args.action === 'reject' || args.action === 'list' ? args.action : 'approve';
+    const pending = this.share?.pendingList() ?? [];
+    if (action === 'list') {
+      if (!pending.length) return { text: '没有等着批准的评论。' };
+      const lines = pending.map((p) => `- ${p.bvid}：${p.text.slice(0, 120)}`);
+      return { text: `待主人批准的评论 ${pending.length} 条：\n${lines.join('\n')}\n\n同意就 bvp_approve { action:"approve", bvid }，拒绝用 action:"reject"。` };
+    }
+    const bvid = String(args.bvid ?? '').trim();
+    if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) return { text: '[bvp_approve] 要给我 bvid（先 action:"list" 看看有哪几条）', failed: true };
+    if (action === 'reject') {
+      const dropped = this.share?.approve(bvid) ?? null;
+      if (dropped === null) return { text: `没有 ${bvid} 的待批评论。` };
+      this.ev({ ev: 'share.reject', where: 'reply/add', note: bvid });
+      return { text: `已拒绝并清掉 ${bvid} 的待发评论。` };
+    }
+    const text = this.share?.approve(bvid) ?? null;
+    if (text === null) return { text: `没有 ${bvid} 的待批评论。`, failed: true };
+    const r = await (this.share?.comment(bvid, text, undefined, undefined, true) ?? Promise.resolve('分享模块没初始化'));
+    return { text: `[已批准] ${r}` };
+  }
+
+  /**
    * 读「回复我的」：谁在评论里回了她。不开窗口、不动页面，只走两个接口。
    * 没登录、超时、被拦都回一句人话；不抛异常。
    */
@@ -1321,14 +1348,18 @@ export class BiliVideoProWorld implements World {
     const bvid = String(a.bvid ?? '').trim();
     const text = String(a.text ?? '').trim();
     if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) return { text: 'BV 号看起来不对。' };
+    // 2026-12-02：root 给了 = 回复别人的评论，是基本互动——不受档位/硬闸/每日上限/请示限制。
+    const root = Number.isFinite(Number(a.root)) && Number(a.root) > 0 ? Number(a.root) : undefined;
     const notes: string[] = [];
-    // 2026-11-27：评论档位 off 一律不评；must/free 交给 comment() 自己判（free 仍可能返回空登录态等）。
-    if (a.comment !== false && this.share?.commentMode() !== 'off') {
+    // 自主评论才看档位；回复不受限（off 档也放行回复）。
+    if (a.comment !== false && (root || this.share?.commentMode() !== 'off')) {
       const r = await (this.share?.comment(
         bvid,
         text,
         typeof a.image === 'string' ? a.image : undefined,
         a.mention === true,
+        false,
+        root,
       ) ?? Promise.resolve('分享模块没初始化'));
       notes.push(r);
     }

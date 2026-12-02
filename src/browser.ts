@@ -385,13 +385,40 @@ export class VideoBrowser {
     await this.injectCookies(cdp);
   }
 
-  /** Writes the jar into the browser; called on attach and again before each navigation the World makes. */
+  /** Writes the jar into the browser; called on attach and again before each navigation the World makes.
+   *
+   * 2026-12-02（用户反馈 IndoorsmanYu：Network.setCookies: Invalid cookie fields，11-28 起复现）：
+   * setCookies 是整批提交——cookies.json 里混进一条字段非法的（expires 非法/domain 空/值空），
+   * 整批被 Chrome 拒收，浏览器起不来还看不出是哪条坏了。现在：
+   *   ① 注入前逐条清洗，字段非法的丢弃并记日志；
+   *   ② 逐条发送，单条失败不影响其余（坏 cookie 隔离，不再一颗老鼠屎坏一锅）。
+   */
   private async injectCookies(cdp: CDPSession): Promise<void> {
     const cookies = this.opts.jar.load();
     if (!cookies.length) return;
-    await cdp.send('Network.setCookies', {
-      cookies: cookies.map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path, secure: c.secure, httpOnly: c.httpOnly, ...(c.expires ? { expires: c.expires } : {}) })),
-    });
+    const valid: Array<{ name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; expires?: number }> = [];
+    for (const c of cookies) {
+      if (!c?.name || !c?.value) { this.opts.log()?.warn(`cookie 缺 name/value，跳过：${String(c?.name)}`); continue; }
+      if (!c?.domain) { this.opts.log()?.warn(`cookie 缺 domain，跳过：${c.name}`); continue; }
+      const expires = c.expires ? Number(c.expires) : 0;
+      if (c.expires && (!Number.isFinite(expires) || expires <= 0)) { this.opts.log()?.warn(`cookie expires 非法，跳过：${c.name}`); continue; }
+      valid.push({
+        name: String(c.name),
+        value: String(c.value),
+        domain: String(c.domain),
+        path: String(c.path || '/'),
+        secure: Boolean(c.secure),
+        httpOnly: Boolean(c.httpOnly),
+        ...(c.expires ? { expires } : {}),
+      });
+    }
+    for (const c of valid) {
+      try {
+        await cdp.send('Network.setCookies', { cookies: [c] });
+      } catch (err) {
+        this.opts.log()?.warn(`cookie 注入失败已跳过：${c.name}（${String((err as Error).message).slice(0, 80)}）`);
+      }
+    }
   }
 
   /* ---------- navigation ---------- */

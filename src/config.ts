@@ -111,12 +111,22 @@ export interface BiliVideoProConfigSection extends WorldSection {
     /** 总开关：关掉后 bvp_share 整个不注册。评论档位见 commentMode。 */
     enabled: boolean;
     /**
-     * 评论档位（2026-11-27）：off=不评论；free=自由评论（强引导但不强制）；must=每看一个视频都评。
-     * 取代原来「每天最多评论几条」的口径。
+     * 评论档位（2026-11-27）：off=不评论；free=自由评论（鱼觉得有意思才评，不追求每条）；must=每看一个视频都评。
      */
     commentMode: 'off' | 'free' | 'must';
-    /** 兼容旧配置的保留字段，已不作为档位使用（恒 0）。 */
+    /** 每天最多评论几条；0 = 不限。同一视频永远最多一条（硬闸，与这里无关）。 */
     dailyComments: number;
+    /**
+     * 2026-12-02：特定内容才评论。空 = 不做内容匹配，所有视频按档位走。
+     * 填关键词/短语（逗号分隔，任一命中即符合）或自然语言描述（如「讲编程的视频」）。
+     * 两级匹配：关键词命中（标题/简介/字幕）直接过；没命中才进语义判断，判断「否」的绝不评论。
+     */
+    commentMatch: string;
+    /**
+     * 2026-12-02：评论前请示主人。开时鱼想评论先推事件（看了什么/哪里有意思/想评什么），
+     * 主人用 bvp_approve 同意后才真正发。
+     */
+    commentAskOwner: boolean;
     /** 分享时是否在评论里 @ 主人。 */
     mentionOwner: boolean;
   };
@@ -150,6 +160,11 @@ export interface BiliVideoProConfigSection extends WorldSection {
     enabled: boolean;
     /** 一次读取最多等多久。 */
     timeoutMs: number;
+    /**
+     * 2026-12-02：主动提醒总开关。关（默认）= 不轮询不推事件，鱼要自己 bvp_inbox / bvp_dm 查；
+     * 开 = 按 notifyMinutes 轮询、有新回复/私信就推 interaction 事件。
+     */
+    notify: boolean;
     /** 主动轮询新回复/私信并推事件的间隔（分钟），范围 5-10，默认 10（低频降风险）。 */
     notifyMinutes: number;
   };
@@ -196,14 +211,14 @@ export const BILI_VIDEO_PRO_DEFAULTS: BiliVideoProConfigSection = {
   },
 
   owner: { uid: '' },
-  share: { enabled: true, commentMode: 'free', dailyComments: 0, mentionOwner: true },
+  share: { enabled: true, commentMode: 'free', dailyComments: 0, commentMatch: '', commentAskOwner: false, mentionOwner: true },
   readPage: {
     enabled: true, maxChars: 8000, timeoutMs: 20000, useLogin: false,
     media: 'none', maxImages: 3, maxImageBytes: 2 * 1024 * 1024,
     loginDomains: 'tieba.baidu.com,zhihu.com,weibo.com',
     harvestCookies: true,
   },
-  inbox: { enabled: true, timeoutMs: 15000, notifyMinutes: 10 },
+  inbox: { enabled: true, timeoutMs: 15000, notify: false, notifyMinutes: 10 },
   logs: { enabled: true, minLevel: 'info' },
 };
 
@@ -222,8 +237,12 @@ export const BILI_VIDEO_PRO_CONFIG_GROUP: ConfigGroup = {
     properties: {
       [`${K}.owner.uid`]: { type: 'string', title: '特别关注的主人（B 站 UID）', 'x-hot': HOT, description: '填 B 站 UID（个人空间地址末尾的数字，不是 QQ 号）。程序会自己查昵称来 @——B 站只认昵称，不认 UID。留空则评论里不带他。' },
       [`${K}.share.enabled`]: { type: 'boolean', title: '允许分享/评论视频', 'x-hot': HOT, description: '关掉后 bvp_share 整个不注册，桌宠也收不到分享提示。' },
-      [`${K}.share.commentMode`]: { type: 'string', enum: ['off', 'free', 'must'], title: '评论档位', 'x-hot': HOT, description: '不评论 / 自由评论（强引导但不强制）/ 每看一个视频必须评论。取代旧的「每天最多评论几次」。' },
+      [`${K}.share.commentMode`]: { type: 'string', enum: ['off', 'free', 'must'], title: '评论档位', 'x-hot': HOT, description: '不评论 / 自由评论（觉得有意思才评）/ 每看一个视频必须评论。' },
+      [`${K}.share.dailyComments`]: { type: 'integer', title: '每天最多评论几次', minimum: 0, maximum: 50, 'x-suffix': '次', 'x-hot': HOT, description: '0 = 不限。同一视频永远最多一条，与这里无关。' },
+      [`${K}.share.commentMatch`]: { type: 'string', title: '只在特定内容下评论（可选）', 'x-hot': HOT, description: '留空 = 不做内容匹配。填关键词（逗号分隔，任一命中即符合）或自然语言描述（如「讲编程的视频」）。先按标题/简介/字幕粗筛，没命中再语义判断，不符合的绝不评论。' },
+      [`${K}.share.commentAskOwner`]: { type: 'boolean', title: '评论前先请示主人', 'x-hot': HOT, description: '开时鱼想评论先推事件说明（看了什么/哪里有意思/想评什么），主人 bvp_approve 同意后才真正发。' },
       [`${K}.share.mentionOwner`]: { type: 'boolean', title: '评论时 @ 主人', 'x-hot': HOT, description: '仅在「允许分享」开着且上面 UID 非空时生效。' },
+      [`${K}.inbox.notify`]: { type: 'boolean', title: '新回复/私信主动提醒', 'x-hot': HOT, description: '关（默认）= 不轮询不推事件，想看自己 bvp_inbox / bvp_dm 查；开 = 按下面的间隔轮询并推提醒。' },
       [`${K}.inbox.notifyMinutes`]: { type: 'integer', title: '新回复/私信提醒间隔', minimum: 5, maximum: 10, 'x-suffix': '分钟', 'x-hot': HOT, description: '每隔多久去查一次有没有新回复或私信，有就马上提醒桌宠去回。5-10 分钟之间，太勤容易被 B 站限流。' },
       [`${K}.common.minGapMinutes`]: { type: 'integer', title: '两次自己看至少隔', minimum: 0, maximum: 1440, 'x-suffix': '分钟', 'x-hot': HOT, description: '文字和画面共用这一个间隔，避免两种模式轮流刷。' },
       [`${K}.common.maxVideoMinutes`]: { type: 'integer', title: '最长看多少分钟的视频', minimum: 1, maximum: 600, 'x-suffix': '分钟', 'x-hot': HOT, description: '挑视频时只看不超过这个时长的；0 不设限。搜到的如果都超长，这一轮就跳过。' },

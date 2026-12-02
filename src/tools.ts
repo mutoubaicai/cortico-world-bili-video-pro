@@ -33,7 +33,7 @@ export const BILI_VIDEO_PRO_TOOL_DECLS: readonly Decl[] = [
   },
   {
     name: 'bvp_share',
-    description: '分享给主人：发评论、桌面提示；别每条都分享。',
+    description: '分享给主人：发评论、桌面提示；自主评论别每条都发。root 给了 = 回复别人的那条评论（不受档位/每视频一条限制，互动随时可以回）。',
     tags: ['speak'],
     parameters: {
       type: 'object',
@@ -41,6 +41,7 @@ export const BILI_VIDEO_PRO_TOOL_DECLS: readonly Decl[] = [
       properties: {
         bvid: { type: 'string', description: '要分享的 BV 号' },
         text: { type: 'string', description: '评论正文，一两句口语，别带链接' },
+        root: { type: 'integer', minimum: 1, description: '要回复的评论的 rpid（bvp_comments/bvp_inbox 回执里有）——给了就是回复那条，不是自己发一条新评论' },
         image: { type: 'string', description: '附图绝对路径，只一张' },
         mention: { type: 'boolean', description: '评论是否 @ 主人，默认 false' },
         comment: { type: 'boolean', description: '是否发评论，默认 true' },
@@ -209,6 +210,22 @@ export const BILI_VIDEO_PRO_TOOL_DECLS: readonly Decl[] = [
       additionalProperties: false,
       properties: {
         max: { type: 'integer', minimum: 1, maximum: 30, description: '最多几条，默认 10' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'bvp_approve',
+    tags: ['write'],
+    description:
+      '主人批准一条待发的评论（commentAskOwner 开着时用）：鱼想评论会先请示并登记，'
+      + '主人同意后用这条放行，评论才会真正发出去。action=reject 拒绝并清掉这条待发。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['approve', 'reject', 'list'], description: '缺省 approve；list 看待批的有哪几条' },
+        bvid: { type: 'string', description: '要批准/拒绝的那条评论对应的 BV 号（list 回执里有）' },
       },
       required: [],
     },

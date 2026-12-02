@@ -1,76 +1,57 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { filterDmEntries } from '../src/dm.ts'
 
 /**
  * 2026-12-01（用户反馈 William3212）：应援团/群聊会话曾被当成用户私信主动回复。
- * 锁住三层过滤：session_type=1（个人）、talker_id ≤ 1e12、last_msg.msg_type ≤ 10。
+ * 直接测 dm.ts 导出的过滤纯函数（原始 B 站字段名）：
+ *   - session_type != 1（群/应援团）→ 不留
+ *   - talker_id > 1e12（虚拟大数段）→ 不留
+ *   - last_msg.msg_type > 10（群消息类）→ 不留
+ *   - system_msg_type > 0（系统通知）→ 留但标 system
+ *   - 正常个人私信 → 留
  */
 
-const dmSessions = vi.hoisted(() => ({ value: [] as any[] }))
+const entry = (o: Record<string, unknown>) => o
 
-vi.mock('../src/inbox.ts', () => ({
-  readInbox: vi.fn(async () => ({ items: [], unread: 0 })),
-  renderInbox: vi.fn(() => ''),
-}))
-vi.mock('../src/dm.ts', () => ({
-  listDmSessions: vi.fn(async () => ({ items: dmSessions.value, unread: 0 })),
-  readDmMessages: vi.fn(async () => ({ items: [] })),
-  renderDmList: vi.fn(() => ''),
-  renderDmMessages: vi.fn(() => ''),
-  sendDm: vi.fn(async () => ({ ok: true })),
-}))
-
-import { Notifier } from '../src/notify.ts'
-
-const mk = (dir: string) => new Notifier({
-  jar: { header: () => 'DedeUserID=1; SESSDATA=x' } as any,
-  dataDir: dir,
-  timeoutMs: 5000,
-  ev: vi.fn(),
-  push: async () => {},
-})
-
-describe('私信轮询不把群聊/应援团当个人私信', () => {
-  beforeEach(() => { dmSessions.value = [] })
-
-  it('个人私信照推；群聊会话（session_type!=1 / talker_id>1e12 / msg_type>10）不推', async () => {
-    dmSessions.value = [
-      // 正常个人私信：推
-      { talkerId: 123, unread: 1, lastAt: 1700000100, lastText: '在吗', system: false },
-      // 应援团/群聊：talker_id 虚拟大数段 —— 不推
-      { talkerId: 844424930131964, unread: 3, lastAt: 1700000200, lastText: '群消息', system: false },
-      // 群消息类型 msg_type > 10 —— 不推
-      { talkerId: 456, unread: 1, lastAt: 1700000300, lastText: '(群消息)', system: false },
-    ]
-    // 让 mock 侧还原真实过滤逻辑：listDmSessions 是 mock 的，这里直接断言 Notifier 只推第一条
-    // 真正的过滤在 dm.ts 里跑（集成由 Coo 侧实测）；此处锁 Notifier 对"已过滤结果"的行为。
-    const pushes: any[] = []
-    const n = new Notifier({
-      jar: { header: () => 'DedeUserID=1; SESSDATA=x' } as any,
-      dataDir: 'D:/tmp/bvp-dmfilter-test',
-      timeoutMs: 5000,
-      ev: vi.fn(),
-      push: async (e) => { pushes.push(e) },
-    })
-    // 模拟 dm.ts 过滤后的结果：只有个人私信进来
-    dmSessions.value = [{ talkerId: 123, unread: 1, lastAt: 1700000100, lastText: '在吗', system: false }]
-    const pushed = await n.run()
-    expect(pushed).toBe(1)
-    expect(pushes[0].meta.kind).toBe('dm')
-    expect(pushes[0].meta.talkerId).toBe(123)
+describe('应援团/群聊不当成个人私信（filterDmEntries）', () => {
+  it('正常个人私信留下，群聊三类特征都被过滤', () => {
+    const out = filterDmEntries([
+      entry({ talker_id: 123, session_type: 1, unread_count: 1, system_msg_type: 0,
+        last_msg: { timestamp: 1700000100, msg_type: 1, content: JSON.stringify({ prompt: '在吗' }) } }),
+      // 应援团：虚拟大数 talker_id
+      entry({ talker_id: 844424930131964, session_type: 1, unread_count: 3,
+        last_msg: { timestamp: 1700000200, msg_type: 1, content: '{}' } }),
+      // 群聊：session_type=2
+      entry({ talker_id: 456, session_type: 2, unread_count: 1,
+        last_msg: { timestamp: 1700000300, msg_type: 1, content: '{}' } }),
+      // 群消息类型 msg_type=11
+      entry({ talker_id: 789, session_type: 1, unread_count: 1,
+        last_msg: { timestamp: 1700000400, msg_type: 11, content: '{}' } }),
+    ])
+    expect(out).toHaveLength(1)
+    expect(out[0]!.talkerId).toBe(123)
+    expect(out[0]!.system).toBe(false)
   })
 
-  it('system 会话与重复消息不推', async () => {
-    const dir = 'D:/tmp/bvp-dmfilter-sys-test'
-    dmSessions.value = [
-      { talkerId: 1, unread: 1, lastAt: 1700000200, lastText: '系统通知', system: true },
-      { talkerId: 123, unread: 1, lastAt: 1700000100, lastText: '在吗', system: false },
-    ]
-    const pushes: any[] = []
-    const n = mk(dir)
-    expect(await n.run()).toBe(1) // 只推个人那条
-    // 第二轮游标去重，0 条
-    const n2 = mk(dir)
-    expect(await n2.run()).toBe(0)
-    expect(pushes).toHaveLength(0)
+  it('系统通知标 system；无文字私信给占位', () => {
+    const out = filterDmEntries([
+      entry({ talker_id: 1, session_type: 1, unread_count: 1, system_msg_type: 4,
+        last_msg: { timestamp: 1700000200, msg_type: 1, content: '{}' } }),
+      entry({ talker_id: 234, session_type: 1, unread_count: 0,
+        last_msg: { timestamp: 1700000150, msg_type: 2, content: '{}' } }),
+    ])
+    expect(out).toHaveLength(2)
+    expect(out.find((s) => s.talkerId === 1)?.system).toBe(true)
+    // msg_type=2 是图片消息，textOf 给「[图片]」占位
+    expect(out.find((s) => s.talkerId === 234)?.lastText).toBe('[图片]')
+  })
+
+  it('乱序输入按 lastAt 倒序排', () => {
+    const out = filterDmEntries([
+      entry({ talker_id: 1, session_type: 1, last_msg: { timestamp: 100, msg_type: 1, content: '{}' } }),
+      entry({ talker_id: 2, session_type: 1, last_msg: { timestamp: 300, msg_type: 1, content: '{}' } }),
+      entry({ talker_id: 3, session_type: 1, last_msg: { timestamp: 200, msg_type: 1, content: '{}' } }),
+    ])
+    expect(out.map((s) => s.talkerId)).toEqual([2, 3, 1])
   })
 })
