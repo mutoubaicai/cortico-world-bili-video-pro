@@ -1353,6 +1353,18 @@ export class BiliVideoProWorld implements World {
     const notes: string[] = [];
     // 2026-12-02：root 给了 = 回复别人的评论。
     const root = Number.isFinite(Number(a.root)) && Number(a.root) > 0 ? Number(a.root) : undefined;
+    if (!root && a.comment !== false) {
+      // 2026-12-03（issue#4 JohnYuXY）：自主评论分支——0.3.2 加回复闸重构时被我弄丢了，
+      // 导致不带 root 的 bvp_share 只执行桌面提醒、评论永远发不出（连 pending 都没有）。
+      // 现在恢复：档位 off 交由 comment() 自己挡（blockReason 会说清去哪开）。
+      const r = await (this.share?.comment(
+        bvid,
+        text,
+        typeof a.image === 'string' ? a.image : undefined,
+        a.mention === true,
+      ) ?? Promise.resolve('分享模块没初始化'));
+      notes.push(r);
+    }
     // 2026-12-02 晚（主人定的回复闸）：回复走 replyMode 三档 + 每线程次数 + 超限吐槽。
     if (root && a.comment !== false) {
       const who = String(a.replyTo ?? '有人');

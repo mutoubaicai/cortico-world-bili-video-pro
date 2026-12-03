@@ -14,6 +14,7 @@ import type { BiliVideoProConfigSection } from './config.ts';
 import { cookieFromDevtools, cookieFromDevtoolsAny, type CookieJar, type StoredCookie } from './login.ts';
 import { decodeDanmakuSegment, parseSubtitle, type Danmaku, type SubtitleLine } from './danmaku.ts';
 import { cookieHeaderFor as cookieHeader } from './http-read.ts';
+import { resolveBrowserExecutable } from './platform.ts';
 
 const NAV_TIMEOUT_MS = 30_000;
 /** How long after a World goto main-frame navigations still count as the World's. */
@@ -24,18 +25,6 @@ const STDERR_TAIL = 4096;
 /** How long a spawned browser gets to open its DevTools endpoint. */
 const LAUNCH_TIMEOUT_MS = 20_000;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-const EXECUTABLES: Record<string, string[]> = {
-  win32: [
-    `${process.env.PROGRAMFILES ?? 'C:\\Program Files'}\\Google\\Chrome\\Application\\chrome.exe`,
-    `${process.env['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)'}\\Google\\Chrome\\Application\\chrome.exe`,
-    `${process.env.LOCALAPPDATA ?? ''}\\Google\\Chrome\\Application\\chrome.exe`,
-    `${process.env['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)'}\\Microsoft\\Edge\\Application\\msedge.exe`,
-    `${process.env.PROGRAMFILES ?? 'C:\\Program Files'}\\Microsoft\\Edge\\Application\\msedge.exe`,
-  ],
-  darwin: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'],
-  linux: ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'],
-};
 
 /** The call cannot be carried out for a reason the model should read. */
 export class BrowserRefusal extends Error {}
@@ -154,13 +143,9 @@ export class VideoBrowser {
   /* ---------- connection ---------- */
 
   private executable(): string {
-    if (this.cfg.executableFile) {
-      if (!existsSync(this.cfg.executableFile)) throw new BrowserRefusal(`找不到浏览器程序 ${this.cfg.executableFile}`);
-      return this.cfg.executableFile;
-    }
-    const hit = (EXECUTABLES[process.platform] ?? []).find((p) => existsSync(p));
-    if (!hit) throw new BrowserRefusal('这台电脑上没找到 Chrome 或 Edge;在配置里填浏览器程序的路径');
-    return hit;
+    // 2026-12-03：跨平台——win32/darwin/linux 候选路径与 .app 展开在 platform.ts（issue 反馈：mac 用户装不上）。
+    try { return resolveBrowserExecutable(this.cfg.executableFile); }
+    catch (err) { throw new BrowserRefusal((err as Error).message); }
   }
 
   /**

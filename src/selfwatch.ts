@@ -19,6 +19,7 @@ import type { LogFields } from './log.ts'
 import { VideoDetailsClient, renderDetails } from './details.ts'
 
 const run = promisify(execFile)
+import { resolveFfmpeg } from './platform.ts'
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const REFERER = 'https://www.bilibili.com'
 const MIXIN = [
@@ -841,45 +842,12 @@ export class SelfWatch {
     return { blobs: out, points: used, duration: probed, from, to: range ? to : used.at(-1) ?? to, clamped }
   }
 
-  /** 找 ffmpeg：先看 `common.ffmpegPath`，再查常见绝对路径，最后真的跑一次 `ffmpeg -version` 验 PATH。 */
+  /** 找 ffmpeg：2026-12-03 跨平台——解析逻辑（自带包/旧配置兼容/平台候选/真跑探测）抽到 platform.ts。 */
   private async ffmpeg(): Promise<string> {
-    // 早先的版本借「浏览器程序」那一栏填 ffmpeg，会把浏览器路径顶掉；新字段优先，旧值只当兼容
-    // 2026-10-28 他定的：用户填了就必须用他填的那份——找不到就报错，不偷偷退回包内。
+    // 2026-10-28 他定的：用户填了就必须用他填的那份——找不到就报错，不偷偷退回包内（resolveFfmpeg 保持这个语义）。
     const raw = String(this.deps.cfg.common?.ffmpegPath ?? '').trim()
-    const explicit = raw.replace(/^["']|["']$/g, '').trim()
-    if (explicit) {
-      const asFile = existsSync(explicit) && !statSync(explicit).isDirectory()
-      if (asFile) return explicit
-      // 允许只填文件夹（更常见的手误）：补上 ffmpeg.exe 再试一次
-      const joined = join(explicit, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg')
-      if (existsSync(joined)) return joined
-      throw new Error(`配置里的 ffmpeg 路径不对（不是文件也没有 ffmpeg.exe）：${raw}`)
-    }
-    // 包内自带（@ffmpeg-installer/ffmpeg）：npm install 时就下好，不依赖用户环境
-    try {
-      const mod = (await import('@ffmpeg-installer/ffmpeg')) as unknown as { default?: { path?: string } } | { path?: string }
-      const bundled = String((mod as { path?: string })?.path ?? (mod as { default?: { path?: string } })?.default?.path ?? '').trim()
-      if (bundled && existsSync(bundled)) return bundled
-    } catch {
-      // 没装就继续往下按老办法找
-    }
     const legacy = String(this.deps.cfg.browser.executableFile ?? '').trim()
-    if (legacy && /ffmpeg(\.exe)?$/i.test(legacy) && existsSync(legacy)) return legacy
-    for (const candidate of [
-      'C:/ffmpeg/bin/ffmpeg.exe',
-      'D:/ffmpeg/bin/ffmpeg.exe',
-      'D:/app/ffmpeg/bin/ffmpeg.exe',
-      'D:/app/WB工作区/temp/ffmpeg_bin/ffmpeg.exe',
-    ]) {
-      if (existsSync(candidate)) return candidate
-    }
-    // PATH 里的 ffmpeg：必须真能跑起来才算数（之前只看名字，害得每帧都 spawn 失败）
-    try {
-      await run('ffmpeg', ['-version'], { timeout: 10_000, windowsHide: true })
-      return 'ffmpeg'
-    } catch {
-      throw new Error('找不到 ffmpeg（PATH 里没有，常见路径也没有；可在公共配置「ffmpeg 路径」里填 ffmpeg.exe）')
-    }
+    return resolveFfmpeg(raw, legacy)
   }
 }
 

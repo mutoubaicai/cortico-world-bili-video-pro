@@ -61,3 +61,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+
+## @niuzhi/cortico-world-bili-video-pro
+
+- 项目：@niuzhi/cortico-world-bili-video-pro（本扩展的 macOS 兼容 fork）
+- 许可：MIT
+- 参考内容：跨平台路径解析（browserCandidates/ffmpegCandidates/probe 探测）的设计思路与 darwin 候选路径清单。platform.ts 为本扩展重写实现。
