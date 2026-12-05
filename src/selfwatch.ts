@@ -10,7 +10,7 @@
  */
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { BlobInput, EventEnvelope, WorldHost } from 'cortico/core/types.ts'
@@ -811,6 +811,7 @@ export class SelfWatch {
     }
 
     mkdirSync(this.framesDir, { recursive: true })
+    this.pruneFrames()
     const out: BlobInput[] = []
     const used: number[] = []
     const bin = await this.ffmpeg()
@@ -848,6 +849,28 @@ export class SelfWatch {
     const raw = String(this.deps.cfg.common?.ffmpegPath ?? '').trim()
     const legacy = String(this.deps.cfg.browser.executableFile ?? '').trim()
     return resolveFfmpeg(raw, legacy)
+  }
+
+  /**
+   * 2026-12-05：清理过期的临时帧图。帧只是喂给模型的临时图片，发完事件就没用了，
+   * 之前从不清、实测一个多月攒到 309 张 / 8.3MB。按 mtime 删超过 frameKeepDays 的 .jpg；
+   * frameKeepDays=0 关掉清理。只删本目录里匹配 `${bvid}-${sec}s.jpg` 形状的 jpg，不碰别的。
+   */
+  private pruneFrames(): void {
+    const days = Number(this.deps.cfg.selfFrames?.frameKeepDays ?? 7)
+    if (!Number.isFinite(days) || days <= 0) return
+    const cutoff = Date.now() - days * 86400_000
+    let removed = 0
+    try {
+      for (const name of readdirSync(this.framesDir)) {
+        if (!/^BV[0-9A-Za-z]{10}-\d+s\.jpg$/.test(name)) continue
+        const p = join(this.framesDir, name)
+        try {
+          if (statSync(p).mtimeMs < cutoff) { unlinkSync(p); removed += 1 }
+        } catch { /* 单个文件删不掉（占用/权限）就跳过，不影响本次抽帧 */ }
+      }
+      if (removed > 0) this.deps.log.info?.(`清理了 ${removed} 张过期抽帧图（保留 ${days} 天）`)
+    } catch { /* 目录读不到就当没有，不阻塞抽帧 */ }
   }
 }
 

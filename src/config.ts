@@ -100,6 +100,8 @@ export interface BiliVideoProConfigSection extends WorldSection {
     maxFramesPerWatch: number;
     /** 抽帧高度（p）：默认 480（小汐看着最舒服）；360 省 token，720 更贵。 */
     frameHeight: number;
+    /** 临时帧图保留几天（按文件 mtime 清理）；0 = 不清理。默认 7。 */
+    frameKeepDays: number;
   };
   /** 特别关注的主人：发现有意思的视频可以分享给他。 */
   owner: {
@@ -217,7 +219,7 @@ export const BILI_VIDEO_PRO_DEFAULTS: BiliVideoProConfigSection = {
   selfFrames: {
     enabled: false, everyMinutes: 480, dailyMin: 0, dailyMax: 1, topics: '',
     autoFrameCount: true, framesPerSecond: 0.1, maxFramesPerSecond: 0.1, maxFramesPerWatch: 30,
-    frameHeight: 480,
+    frameHeight: 480, frameKeepDays: 7,
   },
 
   owner: { uid: '' },
@@ -350,6 +352,7 @@ export const BILI_VIDEO_PRO_SELF_FRAMES_EXTRACT_GROUP: ConfigGroup = {
       [`${K}.selfFrames.maxFramesPerWatch`]: { type: 'integer', title: '单次最多几张', minimum: 0, 'x-suffix': '张', 'x-hot': HOT, description: '自动模式：按片长算出的张数不超过这个数（0 或留空 = 6）。关掉「让桌宠自己抽」时：跟「速率 × 时长」取小值，0 或留空 = 只按速率算。一张 854×480 约 425～550 token，放开前想清楚。默认 30。' },
       [`${K}.selfFrames.frameHeight`]: { type: 'integer', title: '抽帧高度', // 运行时就是数字；框架的 FieldSchema 把 enum 声明成 string[]，这里显式转一下，别让 typecheck 红
         enum: [240, 360, 480, 720] as unknown as string[], 'x-suffix': 'p', 'x-hot': HOT, description: '默认 480（她看着最舒服的一档）：认人、认场景、认情绪都够，画面里的小字（游戏 UI、无字幕教程）也比 360 清楚；一张约 480～520 token。想看更细填 720（约贵一倍）；想省填 360（约省四成，但细节糊成一团）。字幕和弹幕是文本接口另拿的，不靠画面清晰度。' },
+      [`${K}.selfFrames.frameKeepDays`]: { type: 'integer', title: '抽帧图保留几天', minimum: 0, maximum: 90, 'x-suffix': '天', 'x-hot': HOT, description: '临时 jpg 按修改时间清理，默认 7 天；0 = 不清理。抽帧只是喂给模型的临时图片，发完就没用了；不清理会一直攒（实测一个多月攒到 309 张 / 8.3MB）。' },
     },
   },
 }
