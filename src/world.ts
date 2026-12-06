@@ -111,6 +111,16 @@ export class BiliVideoProWorld implements World {
   private stalledSince = 0;
   private stallReported = false;
   private lastMontage: { jpeg: Buffer; at: string; cells: number } | null = null;
+  /** 上一轮观察最新帧的 dHash——静帧判定用（用户反馈：播放中反复推相同拼图浪费 token）。 */
+  private lastNewestHash: string | null = null;
+  /** 看完流程去重：刚判完的 bvid + 时间戳（8 秒内同一视频不重复触发）。 */
+  private justFinishedAt = 0;
+  private justFinishedBvid = '';
+  private lastSampleDiag = 0;
+  /** 已观察覆盖到的最大视频时间戳——回放判定用（主人跳回旧片段再看时走省流档）。 */
+  private maxObservedVideoT = 0;
+  /** 已推送过字幕行的起始时间集合——回放时跳过重复字幕。 */
+  private seenSubtitleFrom = new Set<number>();
   private sceneCount = 0;
   /** 正在把操作员点的播放接管成 watching,防 poll 重入。 */
   private adopting = false;
@@ -376,10 +386,49 @@ export class BiliVideoProWorld implements World {
     if (!pb) return;
     const own = Date.now() < this.ownChangeUntil;
     if (this.mode === 'watching') {
-      if (pb.ended) {
+      // 2026-12-06（主人定）：看完判定统一为**位置制**——本视频播过 98% 就算看完，不管
+      // ended 有没有触发、连播有没有抢先跳。
+      // 2026-12-06 深夜修（哥哥盯着屏幕抓的两条行为 bug）：
+      //   ①刹停窗口 1.2s < 轮询间隔 1s，赶不上——刹停提前到剩 3 秒（3s > 1s 轮询，必中）；
+      //   ②位置制对刚切换的视频误判——切走瞬间 pb 是新视频（t=0:01）但 endedSeen 还挂着，
+      //     finished 第二个条件命中、this.video 还是旧视频/或已空 → 串条。修：endedSeen 命中时
+      //     只有 pb 仍是本视频（duration≈ownDur）才带时长/标题推，否则只报"看完了"不带新数据。
+      const ownDur = this.video?.duration ?? 0;
+      const sameVideo = ownDur > 0 && pb.duration > 0 && Math.abs(pb.duration - ownDur) < 2;
+      const finished = (ownDur > 0 && pb.t / ownDur >= 0.98)
+        || pb.ended || pb.endedSeen
+        || (pb.duration > 0 && pb.t > 1 && pb.duration - pb.t <= 3);
+      if (finished) {
+        if (!pb.ended) this.browser.clearEndedSeen();
+        // 2026-12-06（小汐抓的 flush 重复）：同一视频 8 秒内不重复走看完流程——
+        // 连播 resume 会把 paused 的窗口又推回 watching、看完判定再命中一次。
+        const nowMs = Date.now();
+        const doneBvid = this.currentBvid ?? 'unknown';
+        if (this.justFinishedAt && this.justFinishedBvid === doneBvid && nowMs - this.justFinishedAt < 8000) return;
+        this.justFinishedAt = nowMs;
+        this.justFinishedBvid = doneBvid;
         this.stopObserving();
+        // 刹停本视频（或连播已切则停新视频）：看完流程的第一动作永远是"停"，杜绝自动连播继续播。
+        void this.browser.pause().catch(() => {});
+        // 陪看看完的也算"看过"——记进自看的已看账本，下次自看不再挑同一条。
+        if (this.currentBvid) this.selfWatch?.markTogetherWatched(this.currentBvid, this.video?.title ?? '');
         this.mode = 'browsing';
-        this.pushState(`[视频] 《${this.video?.title ?? ''}》播放完了(${fmt(pb.duration)})。`);
+        // 看完主动开口，但**不写死话术**——固定文案就是话术壳（他会抓）。事件里只给素材，
+        // 措辞和感想由桌宠现场自己组织。串条防线：只有确认 pb 还是本视频才带新视频的时长。
+        const title = this.video?.title ?? '';
+        const tail = this.subtitles.length ? this.subtitles.slice(-1)[0]?.content?.trim() ?? '' : '';
+        const dur = sameVideo ? (pb.duration || ownDur) : ownDur;
+        this.pushState(`[视频] 《${title}》看完了(${fmt(dur)})。`);
+        void this.host?.pushEvent({
+          type: 'bili-video-pro.interaction',
+          source: this.id,
+          ts: nowIso(this.opts.timezone),
+          origin: 'internal',
+          text: `《${title}》看完了（全长 ${fmt(dur)}）。${tail ? `最后一句字幕是「${tail.slice(0, 40)}」。` : ''}` +
+            `看完的感想和"要不要换一个"怎么说，你自己组织——多样一点，别每回一个腔调。换视频的选项：点名一个（bvp_open 带 bvid 或 keyword）、让我挑（bvp_watch_now）、或者先歇会儿。`,
+          senderKey: 'bili-video-pro:notify',
+          meta: { kind: 'ended', bvid: this.currentBvid ?? null, duration: dur },
+        }, { trigger: 'flush' });
         return;
       }
       // the player pauses itself for a moment when switching quality; only a pause that holds is the operator's
@@ -468,7 +517,13 @@ export class BiliVideoProWorld implements World {
     if (this.mode !== 'watching') return;
     const o = this.cfg.observe;
     const s = await this.browser.sample(o.cellWidth, o.cellHeight, o.jpegQuality);
-    if (!s) return;
+    if (!s) {
+      // 2026-12-06（小汐实测：自动拼图一条没收到）：sample 返回 null 之前是静默的——
+      // 窗口被挡/后台标签节流/video 没就绪都会走到这，日志里什么都看不见。补一条可诊断的。
+      this.ev({ ev: 'frame.fail', lvl: 'warn', ms: Date.now() - (this.lastSampleDiag ?? 0), code: 'ENULL', where: 'sample', note: 'sample 返回空（窗口被挡或播放器未就绪）' });
+      this.lastSampleDiag = Date.now();
+      return;
+    }
     const last = this.samples.at(-1);
     if (last && s.t <= last.t) return;
     const luma = s.gray.reduce((a, b) => a + b, 0) / s.gray.length;
@@ -508,26 +563,54 @@ export class BiliVideoProWorld implements World {
       const gap = Math.max(0.5, t1 - t0);
       const idx = selectFrames(pool, gap, o);
       const chosen = idx.map((i) => pool[i]);
-      const grid = gridFor(chosen.length);
+      // 2026-12-06 deep-night: locate EEMPTY - log pool/chosen/jpeg length at entry
+      this.ev({ ev: 'frame.capture', ms: Date.now() - started, where: 'renderScene', note: `pool=${pool.length} chosen=${chosen.length} jpegLen=${chosen[0]?.jpeg?.length ?? 0}` });
+      // 2026-12-06（主人点头）：回放判定要在静帧判定之前——回放段（seek 回旧片段）就算画面
+      // 没变也要走省流档拼图+带标记（小汐实测：AI 静图视频回放时被静帧压掉、回放标记永远出不来）。
+      const isReplay = t1 <= this.maxObservedVideoT && this.maxObservedVideoT > 0;
+      // 2026-12-06（用户反馈「播放中反复推相同拼图浪费 token」）：静帧轮不拼图——
+      // 最新画面与上一轮完全相同（dHash 逐字符相等）时只推一行文字，token 从拼图的几百降到一行。
+      // 回放轮豁免（上面已判 isReplay）；时间戳照常推进（lastObservedT），下一轮的窗口照常算。
+      const newestHash = chosen[chosen.length - 1].hash;
+      if (!isReplay && this.lastNewestHash === newestHash) {
+        this.lastObservedT = t1;
+        this.lastObservedAt = Date.now();
+        this.samples = this.samples.filter((s) => s.t > t1 - 1);
+        this.ev({ ev: 'frame.capture', ms: Date.now() - started, where: 'montage', note: '静帧跳过' });
+        return { text: `[视频]${this.video ? ` 《${this.video.title}》` : ''} ${fmt(t1)}:画面与上次观察相同（静帧），播放仍在继续。`, blobs: [] };
+      }
+      this.lastNewestHash = newestHash;
+      // 拼图砍到 2 格、字幕只给没推过的行（isReplay 已在静帧判定前算好）。新段落照常全量。
+      const pick = isReplay ? chosen.slice(-2) : chosen;
+      const grid = gridFor(pick.length);
       // cells share the newest frame's orientation; an odd one out is scaled into it
-      const newest = chosen[chosen.length - 1];
-      const jpeg = await this.browser.montage(chosen.map((c) => c.jpeg), grid.cols, grid.rows, newest.w, newest.h, o.jpegQuality);
-      if (!jpeg) {
+      const newest = pick[pick.length - 1];
+      const m = await this.browser.montage(pick.map((c) => c.jpeg), grid.cols, grid.rows, newest.w, newest.h, o.jpegQuality);
+      if (!m) {
         this.ev({ ev: 'frame.fail', lvl: 'warn', ms: Date.now() - started, code: 'EEMPTY', where: 'montage', note: '拼图没出来' });
         return null;
       }
+      // 2026-12-06（用户反馈「拼图拼不起来」）：全格 decode 失败的废图不推事件；部分失败注明哪几格缺失，
+      // 让模型知道画面不完整，而不是对着黑格瞎描述。
+      if (m.failedCells >= pick.length) {
+        this.ev({ ev: 'frame.fail', lvl: 'warn', ms: Date.now() - started, code: 'EALLFAIL', where: 'montage', note: `拼图 ${chosen.length} 格全部解码失败` });
+        return null;
+      }
+      const jpeg = m.jpeg;
+      const cellNote = m.failedCells > 0 ? `\n（画面 ${m.failedCells} 格解码失败未画出，这一轮的画面信息不完整）` : '';
       const bytes = Buffer.from(jpeg, 'base64');
       this.lastObservedT = t1;
       this.lastObservedAt = Date.now();
       this.samples = this.samples.filter((s) => s.t > t1 - 1);
       this.sceneCount++;
-      this.lastMontage = { jpeg: bytes, at: new Date().toISOString(), cells: chosen.length };
+      if (t1 > this.maxObservedVideoT) this.maxObservedVideoT = t1;
+      this.lastMontage = { jpeg: bytes, at: new Date().toISOString(), cells: pick.length };
 
       const v = this.video;
       const lines: string[] = [];
-      lines.push(`[视频]${v ? ` 《${v.title}》` : ''} 现在 ${fmt(t1)}${v ? ` / ${fmt(v.duration)}` : ''},播放中。`);
-      const times = chosen.map((c, i) => `${fmt(c.t)}${i === chosen.length - 1 ? '(最新)' : ''}`).join('、');
-      lines.push(chosen.length === 1 ? `画面 1 格:${times}` : `画面 ${chosen.length} 格(${grid.cols}×${grid.rows},左→右、上→下):${times}`);
+      lines.push(`[视频]${v ? ` 《${v.title}》` : ''} 现在 ${fmt(t1)}${v ? ` / ${fmt(v.duration)}` : ''}${isReplay ? '（回放段，省流）' : ',播放中。'}`);
+      const times = pick.map((c, i) => `${fmt(c.t)}${i === pick.length - 1 ? '(最新)' : ''}`).join('、');
+      lines.push(pick.length === 1 ? `画面 1 格:${times}` : `画面 ${pick.length} 格(${grid.cols}×${grid.rows},左→右、上→下):${times}`);
       const events = describeEvents(pool, o, fmt);
       if (events.length) lines.push(`检测:${events.join(';')}`);
       if (v) {
@@ -537,7 +620,7 @@ export class BiliVideoProWorld implements World {
       if (!this.subtitles.length) await this.ensureSubtitles();
       const subData = this.cfg.subtitle.enabled && this.subtitles.length > 0;
       const dmData = this.cfg.danmaku.enabled && this.danmaku.size > 0;
-      const cells = cellSpans(chosen.map((c) => c.t), t0).map((span) => ({
+      const cells = cellSpans(pick.map((c) => c.t), t0).map((span) => ({
         ...span,
         subtitles: subData
           ? subtitlesBetween(this.subtitles, span.from, span.to).slice(0, 2).map((l) => l.content.trim()).filter(Boolean)
@@ -546,7 +629,9 @@ export class BiliVideoProWorld implements World {
       }));
       if (cells.length) lines.push(renderStoryboard(cells, { fmt, subtitleData: subData }));
       if (this.cfg.subtitle.enabled && this.subtitles.length) {
-        const sub = subtitlesBetween(this.subtitles, t0, t1);
+        const subAll = subtitlesBetween(this.subtitles, t0, t1);
+        const sub = subAll.filter((l) => !this.seenSubtitleFrom.has(l.from));
+        for (const l of sub) this.seenSubtitleFrom.add(l.from);
         if (sub.length) lines.push(`字幕(${this.subtitleLabel}):${sub.map((l) => `${fmt(l.from)} ${l.content}`).join(' | ')}`);
       }
       if (this.cfg.danmaku.enabled && this.danmaku.size) {
@@ -556,8 +641,8 @@ export class BiliVideoProWorld implements World {
           lines.push(`视频弹幕 ${fmt(t0)}–${fmt(t1)} 共 ${dm.length} 条${quoted.length < dm.length ? `,引 ${quoted.length} 条` : ''}:${quoted.map((d) => `${fmt(d.t)} ${d.content}`).join(';')}`);
         }
       }
-      this.ev({ ev: 'frame.capture', ms: Date.now() - started, where: 'montage', note: `${chosen.length} 格` });
-      return { text: lines.join('\n'), blobs: [{ bytes, mime: 'image/jpeg', name: `scene-${this.sceneCount}.jpg`, fallbackText: `画面拼图 ${chosen.length} 格` }] };
+      this.ev({ ev: 'frame.capture', ms: Date.now() - started, where: 'montage', note: `${pick.length} 格` });
+      return { text: lines.join('\n') + cellNote, blobs: [{ bytes, mime: 'image/jpeg', name: `scene-${this.sceneCount}.jpg`, fallbackText: `画面拼图 ${chosen.length} 格` }] };
     } catch (err) {
       this.ev({ ev: 'frame.fail', lvl: 'error', ms: Date.now() - started, code: codeOf(err), where: 'montage', note: '观察帧渲染出错' });
       this.log?.warn('bili-video-pro scene render failed', { err: (err as Error).message });
@@ -595,6 +680,11 @@ export class BiliVideoProWorld implements World {
       bvp_look: (a) => this.look(a),
       bvp_quality: (a) => this.quality(a),
       bvp_exit: () => this.exit(),
+      bvp_autonext: async (a) => {
+        const on = a.on === true;
+        const r = await this.browser.setAutoNext(!on).catch((err: Error) => ({ ok: false, message: `设置没成上：${err.message}` }));
+        return { text: r.ok ? `自动连播已${on ? '开启' : '关掉'}。${r.message}` : `没改成：${r.message}` };
+      },
       bvp_search: (a) => this.search(a),
       bvp_related: (a: Args) => this.related(a ?? {}),
       bvp_comments: (a) => this.comments(a),

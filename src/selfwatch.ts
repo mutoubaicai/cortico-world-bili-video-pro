@@ -843,6 +843,19 @@ export class SelfWatch {
     return { blobs: out, points: used, duration: probed, from, to: range ? to : used.at(-1) ?? to, clamped }
   }
 
+  /**
+   * 2026-12-06（主人点破）：陪看（一起看）看过的视频也要算"看过"——原来只有自看路径写 watched，
+   * 陪着主人看完的下次自看再挑到就是重复。只记账（watched/fingerprints），不占自看的每日计数
+   * （陪看不是她自己的学习任务）、不动 prefs（不是关键词偏好）。
+   */
+  markTogetherWatched(bvid: string, title: string): void {
+    if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) return
+    this.state.watched = [bvid, ...(this.state.watched ?? []).filter((b) => b !== bvid)].slice(0, 500)
+    const fp = titleKey(title)
+    this.state.fingerprints = [fp, ...(this.state.fingerprints ?? []).filter((f) => f !== fp)].slice(0, 500)
+    this.save()
+  }
+
   /** 找 ffmpeg：2026-12-03 跨平台——解析逻辑（自带包/旧配置兼容/平台候选/真跑探测）抽到 platform.ts。 */
   private async ffmpeg(): Promise<string> {
     // 2026-10-28 他定的：用户填了就必须用他填的那份——找不到就报错，不偷偷退回包内（resolveFfmpeg 保持这个语义）。

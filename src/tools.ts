@@ -116,6 +116,18 @@ export const BILI_VIDEO_PRO_TOOL_DECLS: readonly Decl[] = [
     },
   },
   {
+    name: 'bvp_autonext',
+    tags: ['write'],
+    description: '关掉/打开 B 站的自动连播（一个视频看完自动跳下一个的开关）。看完想让主人决定换不换就先关掉；on=false 关、on=true 开。',
+    parameters: {
+      type: 'object',
+      properties: {
+        on: { type: 'boolean', description: 'true=开启自动连播，false=关掉（默认 false）' },
+      },
+      required: [],
+    },
+  },
+  {
     name: 'bvp_quality',
     tags: ['act', 'read'],
     description: '看或改画质：省略列档位，给 level 则切换；卡顿降档。',

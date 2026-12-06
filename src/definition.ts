@@ -19,6 +19,7 @@ export const BILI_VIDEO_PRO: WorldDefinition<BiliVideoProConfigSection> = {
       bvp_look: { zh: '取当前一帧的大图,可放大局部。', en: 'Takes a large image of the current frame, optionally zoomed into a region.' },
       bvp_quality: { zh: '查看或切换播放画质。', en: 'Shows or changes the playback quality.' },
       bvp_exit: { zh: '退出全屏并暂停,回到可以浏览页面的状态。', en: 'Leaves full screen and pauses, back to browsing the page.' },
+      bvp_autonext: { zh: '关掉/打开自动连播（看完自动跳下一个视频的开关）。', en: 'Turns bilibili autoplay-next off or on.' },
       bvp_search: { zh: '搜索 B 站视频,回执是编号的结果列表。', en: 'Searches bilibili and returns a numbered list of results.' },
       bvp_related: { zh: '列出当前视频的相关推荐。', en: "Lists the current video's related recommendations." },
       bvp_comments: { zh: '读取当前视频的评论,热评在前。', en: "Reads the current video's comments, top comments first." },

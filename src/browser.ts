@@ -5,7 +5,7 @@
  * video element for frames, the page's own danmaku and subtitle responses, the DOM for lists.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { isAbsolute, join, resolve as resolvePath } from 'node:path';
 import puppeteer, { type Browser, type BrowserContext, type CDPSession, type Page } from 'puppeteer-core';
@@ -51,6 +51,8 @@ export interface Playback {
   duration: number;
   paused: boolean;
   ended: boolean;
+  /** true once this video fired `ended` since the last consume——连播切走后标记仍在，1 秒轮询不会错过。 */
+  endedSeen: boolean;
   /** 0–4 as `HTMLMediaElement.readyState`. */
   readyState: number;
   /** End of the buffered range that holds the current time, seconds; 0 when none. */
@@ -187,6 +189,14 @@ export class VideoBrowser {
       ];
       const file = this.executable();
       const startedAt = Date.now();
+      // 2026-12-06（用户实测）：窗口非正常关闭后，Chrome 会恢复上次标签页——重启后陪看窗口
+      // 自己打开之前看过的视频。启动前把 profile 的会话恢复文件删掉，Chrome 就当上次正常退出。
+      try {
+        for (const rel of ['Default\\Sessions\\Last Session', 'Default\\Sessions\\Last Tabs', 'Default\\Sessions\\Session_'] as const) {
+          const p = join(this.cfg.profileDir || join(this.opts.dataDir, 'bili-video-pro', 'browser'), rel);
+          if (existsSync(p)) rmSync(p, { force: true, recursive: true });
+        }
+      } catch { /* 清不掉就让它恢复，不影响启动 */ }
       const proc = spawn(file, args, { windowsHide: false, detached: false, stdio: ['ignore', 'ignore', 'pipe'] });
       this.process = proc;
       // the browser reports a profile it cannot use or a port it cannot open on stderr
@@ -520,13 +530,22 @@ export class VideoBrowser {
     return page.evaluate(() => {
       const v = document.querySelector('video');
       if (!v) return null;
+      // 2026-12-06（用户实测：自动连播开着时 1 秒轮询撞不到 ended 窗口）：
+      // 给 video 挂一次性 ended 监听，end 后置 window.__bvEnded——连播切走后标记还在，
+      // 轮询读得到。世界层消费后清掉。
+      const w = window as unknown as { __bvEndedHook?: HTMLVideoElement; __bvEnded?: boolean };
+      if (w.__bvEndedHook !== v) {
+        w.__bvEndedHook = v;
+        v.addEventListener('ended', () => { w.__bvEnded = true; }, { once: true });
+      }
+      const endedSeen = Boolean(w.__bvEnded);
       const container = document.querySelector('.bpx-player-container');
       let bufferedEnd = 0;
       for (let i = 0; i < v.buffered.length; i++) {
         if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime - 0.5) bufferedEnd = v.buffered.end(i);
       }
       const quality = (document.querySelector('.bpx-player-ctrl-quality-result') as HTMLElement | null)?.innerText?.trim() ?? '';
-      return { t: v.currentTime, duration: v.duration || 0, paused: v.paused, ended: v.ended, readyState: v.readyState, bufferedEnd, width: v.videoWidth, height: v.videoHeight, webFullscreen: container?.getAttribute('data-screen') === 'web', quality };
+      return { t: v.currentTime, duration: v.duration || 0, paused: v.paused, ended: v.ended, endedSeen, readyState: v.readyState, bufferedEnd, width: v.videoWidth, height: v.videoHeight, webFullscreen: container?.getAttribute('data-screen') === 'web', quality };
     }).catch(() => null);
   }
 
@@ -571,6 +590,80 @@ export class VideoBrowser {
     await this.withDeadline(page.evaluate(() => { document.querySelector('video')?.pause(); }), '暂停');
   }
 
+  /** 消费完 endedSeen 后清标记（世界层看完事件已发，别对同一个视频推两次）。 */
+  clearEndedSeen(): void {
+    void this.page?.evaluate(() => { delete (window as unknown as { __bvEnded?: boolean }).__bvEnded; }).catch(() => {});
+  }
+
+  /**
+   * 2026-12-06（主人要的）：关掉 B 站的自动连播。双层策略：
+   * ① UI 面板：点设置齿轮找文字含「连播/autoplay」的开关（B 站改版会变，失败不静默）；
+   * ② localStorage 兜底：B 站播放器设置存在 `bilibili_player_settings`（JSON），改里面的
+   *    连播字段后提示刷新页面生效——UI 找不到时走这条，肯定能写。
+   */
+  async setAutoNext(off: boolean): Promise<{ ok: boolean; message: string }> {
+    const page = await this.ensure();
+    return this.withDeadline(page.evaluate((wantOff) => {
+      const player = document.querySelector('.bpx-player-container') ?? document.body;
+      const gear = (player.querySelector('.bpx-player-ctrl-setting') ?? player.querySelector('[class*="ctrl-setting"]')) as HTMLElement | null;
+      if (gear) {
+        gear.click();
+        const uiAttempt = new Promise<{ ok: boolean; message: string }>((resolve) => {
+          let tries = 0;
+          const timer = setInterval(() => {
+            tries += 1;
+            const items = Array.from(document.querySelectorAll('.bpx-player-setting-item, [class*="setting-item"], [class*="setting"] li'));
+            const item = items.find((el) => /连播|autoplay/i.test(el.textContent ?? ''));
+            if (item) {
+              clearInterval(timer);
+              const label = (item.querySelector('[class*="item-name"]') ?? item).textContent ?? '';
+              const on = /开启/.test(item.textContent ?? '') || (item.querySelector('input[type="checkbox"]:checked') !== null);
+              const changed = (wantOff && on) || (!wantOff && !on);
+              if (changed) {
+                const target = (item.querySelector('input[type="checkbox"]') ?? item.querySelector('[class*="item-right"]') ?? item) as HTMLElement;
+                target.click();
+              }
+              gear.click();
+              resolve({ ok: true, message: `设置面板：「${label.trim().slice(0, 12)}」原本${on ? '开着' : '关着'}，现在${wantOff ? '已关' : '已开'}。` });
+            } else if (tries >= 8) {
+              clearInterval(timer);
+              resolve({ ok: false, message: '设置面板里没找到带「连播」的开关' });
+            }
+          }, 250);
+        });
+        return uiAttempt.then(async (r) => {
+          if (r.ok) return r;
+          // ② UI 找不到 → localStorage 兜底
+          try {
+            const raw = localStorage.getItem('bilibili_player_settings') ?? '{}';
+            const cfg = JSON.parse(raw) as Record<string, unknown>;
+            const video = (cfg.video ?? {}) as Record<string, unknown>;
+            const was = video.autoplay;
+            video.autoplay = wantOff;
+            cfg.video = video;
+            localStorage.setItem('bilibili_player_settings', JSON.stringify(cfg));
+            return { ok: true, message: `设置面板没找到开关，改写了本地播放设置（连播原本${was === undefined ? '未知' : was ? '开着' : '关着'}→现在${wantOff ? '关' : '开'}）。刷新页面或下一个视频开始后生效。` };
+          } catch (err) {
+            return { ok: false, message: `面板没找到开关、本地设置也改不动：${String(err).slice(0, 60)}` };
+          }
+        });
+      }
+      // 连设置入口都没有：直接走 localStorage
+      try {
+        const raw = localStorage.getItem('bilibili_player_settings') ?? '{}';
+        const cfg = JSON.parse(raw) as Record<string, unknown>;
+        const video = (cfg.video ?? {}) as Record<string, unknown>;
+        const was = video.autoplay;
+        video.autoplay = wantOff;
+        cfg.video = video;
+        localStorage.setItem('bilibili_player_settings', JSON.stringify(cfg));
+        return { ok: true, message: `改写了本地播放设置（连播原本${was === undefined ? '未知' : was ? '开着' : '关着'}→现在${wantOff ? '关' : '开'}）。刷新页面或下一个视频开始后生效。` };
+      } catch (err) {
+        return { ok: false, message: `没找到设置入口、本地设置也改不动：${String(err).slice(0, 60)}` };
+      }
+    }, off), '自动连播开关');
+  }
+
   async seek(sec: number): Promise<void> {
     const page = await this.ensure();
     await this.withDeadline(page.evaluate((s) => { const v = document.querySelector('video'); if (v) v.currentTime = s; }, sec), '跳转');
@@ -584,8 +677,11 @@ export class VideoBrowser {
    * The cell takes the picture's orientation: `cellLong`×`cellShort` for landscape, turned for portrait.
    */
   async sample(cellLong: number, cellShort: number, quality: number): Promise<Sample | null> {
-    const page = this.page;
-    if (!page || page.isClosed()) return null;
+    // 2026-12-06（EEMPTY×108 根因）：target 被关（连播/切视频换标签）后 this.page 引用死了、
+    // isClosed() 却可能仍为 false——evaluate 7ms 立即失败、capture/renderScene 全静默。
+    // 走 ensure()：引用死了自动重连新页面，幂等（活着就直接返回）。
+    const page = await this.ensure();
+    if (!page) return null;
     return page.evaluate(`(${SAMPLE_FRAME})(${cellLong}, ${cellShort}, ${quality})`).catch(() => null) as Promise<Sample | null>;
   }
 
@@ -596,24 +692,55 @@ export class VideoBrowser {
     return page.evaluate(`(${LOOK_FRAME})(${maxW}, ${maxH}, ${quality}, ${JSON.stringify(region ?? null)})`).catch(() => null) as Promise<{ jpeg: string; width: number; height: number; t: number } | null>;
   }
 
-  /** Lays cell JPEGs into a row-major grid and returns the grid JPEG. */
-  async montage(cells: readonly string[], cols: number, rows: number, cellW: number, cellH: number, quality: number): Promise<string | null> {
-    const page = this.page;
-    if (!page || page.isClosed()) return null;
-    return page.evaluate(async (jpegs, nc, nr, w, h, q) => {
+  /**
+   * Lays cell JPEGs into a row-major grid and returns the grid JPEG.
+   *
+   * 2026-12-06（用户反馈「拼图拼不起来」）：原来 onerror 静默吞掉——某格 decode 失败画布上
+   * 就是黑格，全部失败时 toDataURL 还返回空串（truthy，world 层的 `if (!jpeg)` 拦不住），
+   * 废图混进回执。现在：
+   *   ① 单格 decode 失败重试一次（数据在内存里，重试零成本）；
+   *   ② 返回带失败格数的对象，world 层按失败数分流（全失败不推、部分失败注明）；
+   *   ③ 输出 <100 字节视为失败，空串拦死。
+   */
+  async montage(cells: readonly string[], cols: number, rows: number, cellW: number, cellH: number, quality: number): Promise<{ jpeg: string; failedCells: number } | null> {
+    // 2026-12-06（EEMPTY×108 根因）：同 sample——page 死引用时走 ensure() 自动重连。
+    const page = await this.ensure();
+    if (!page) return null;
+    // 2026-12-06 deep-night: locate EEMPTY - log cells count and first-cell length at entry
+    this.opts.log()?.info(`bili-video-pro montage entry: cells=${cells.length} first=${cells[0]?.length ?? 0}`);
+    // 2026-12-06：evaluate 体改为字符串模板（SAMPLE_FRAME 模式）——EEMPTY 真凶是 TS 编译器
+    // 给 evaluate 回调里的内嵌函数插了 __name 辅助、页面上下文没有它，一执行就 ReferenceError。
+    // 注意：puppeteer 的 evaluate 字符串形式不能带额外参数（后续参数被忽略）——
+    // 参数必须 JSON 内联进表达式本体（SAMPLE_FRAME 的 cellLong 等就是这么内联的）。
+    const argsJson = JSON.stringify([cells, cols, rows, cellW, cellH, quality]);
+    const out = await page.evaluate(`(([jpegs, nc, nr, w, h, q]) => (async () => {
       const c = document.createElement('canvas');
       c.width = nc * w; c.height = nr * h;
-      const ctx = c.getContext('2d')!;
+      const ctx = c.getContext('2d');
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, c.width, c.height);
-      await Promise.all(jpegs.map((src, i) => new Promise<void>((res) => {
+      let failed = 0;
+      const drawOne = (src, i) => new Promise((res) => {
         const im = new Image();
-        im.onload = () => { ctx.drawImage(im, (i % nc) * w, Math.floor(i / nc) * h, w, h); res(); };
-        im.onerror = () => res();
-        im.src = `data:image/jpeg;base64,${src}`;
-      })));
-      return c.toDataURL('image/jpeg', q).split(',')[1] ?? '';
-    }, [...cells], cols, rows, cellW, cellH, quality).catch(() => null);
+        im.onload = () => { ctx.drawImage(im, (i % nc) * w, Math.floor(i / nc) * h, w, h); res(true); };
+        im.onerror = () => res(false);
+        im.src = 'data:image/jpeg;base64,' + src;
+      });
+      await Promise.all(jpegs.map(async (src, i) => {
+        const ok = await drawOne(src, i);
+        if (!ok) {
+          const ok2 = await drawOne(src, i);
+          if (!ok2) failed += 1;
+        }
+      }));
+      const data = c.toDataURL('image/jpeg', q).split(',')[1] || '';
+      return { data, failed };
+    })())(${argsJson})`).catch((err) => {
+      this.opts.log()?.warn('bili-video-pro montage evaluate 异常', { message: String(err?.message ?? err).slice(0, 200) });
+      return null;
+    }) as { data: string; failed: number } | null;
+    if (!out || !out.data || out.data.length < 100) return null;
+    return { jpeg: out.data, failedCells: out.failed };
   }
 
   async fetchSubtitle(url: string): Promise<SubtitleLine[]> {

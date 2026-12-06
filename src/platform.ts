@@ -17,7 +17,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 
-/** 各平台浏览器候选路径：Chrome 在前、Edge 在后（与历史行为一致）。 */
+/** 各平台浏览器候选路径：Chromium 系（Chrome/Edge/Brave/Vivaldi）都能开 CDP 调试端口。 */
 export function browserCandidates(platform: string = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string[] {
   if (platform === 'win32') return [
     `${env.PROGRAMFILES ?? 'C:\\Program Files'}\\Google\\Chrome\\Application\\chrome.exe`,
@@ -25,14 +25,20 @@ export function browserCandidates(platform: string = process.platform, env: Node
     ...(env.LOCALAPPDATA ? [`${env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`] : []),
     `${env['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)'}\\Microsoft\\Edge\\Application\\msedge.exe`,
     `${env.PROGRAMFILES ?? 'C:\\Program Files'}\\Microsoft\\Edge\\Application\\msedge.exe`,
+    `${env['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)'}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe`,
+    `${env.PROGRAMFILES ?? 'C:\\Program Files'}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe`,
+    `${env.LOCALAPPDATA ?? ''}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe`,
+    `${env.LOCALAPPDATA ?? ''}\\Vivaldi\\Application\\vivaldi.exe`,
   ];
   // 注意：darwin/linux 分支用字符串拼接而不是 join()——这些平台只认 /，
   // 用 join() 在 Windows 测试/开发环境下会产出反斜杠，路径形不一致。
   if (platform === 'darwin') return ['/Applications', join(home, 'Applications')].flatMap((dir) => [
     `${dir.replace(/\/$/, '')}/Google Chrome.app/Contents/MacOS/Google Chrome`,
     `${dir.replace(/\/$/, '')}/Microsoft Edge.app/Contents/MacOS/Microsoft Edge`,
+    `${dir.replace(/\/$/, '')}/Brave Browser.app/Contents/MacOS/Brave Browser`,
+    `${dir.replace(/\/$/, '')}/Vivaldi.app/Contents/MacOS/Vivaldi`,
   ]);
-  if (platform === 'linux') return ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'];
+  if (platform === 'linux') return ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge', '/usr/bin/brave-browser', '/usr/bin/vivaldi'];
   return [];
 }
 
