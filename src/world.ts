@@ -18,6 +18,7 @@ import { nowIso } from 'cortico/core/util.ts';
 import { BILI_VIDEO_PRO_CONFIG_GROUPS, BILI_VIDEO_PRO_ID, type BiliVideoProConfigSection } from './config.ts';
 import { BILI_VIDEO_PRO_TOOL_DECLS } from './tools.ts';
 import { ExtLog, type LogFields } from './log.ts';
+import { checkForUpdate } from './update-check.ts';
 import { SelfWatch } from './selfwatch.ts';
 import { Share } from './share.ts';
 import { Notifier } from './notify.ts';
@@ -203,6 +204,23 @@ export class BiliVideoProWorld implements World {
       this.notifyTimer = setInterval(() => { void this.notifier?.run(); }, minutes * 60_000);
       this.notifyTimer.unref?.();
     }
+    // 2026-12-08：版本更新提醒——启动 30 秒后查一次 registry，
+    // 有新版本推一条给鱼（每个版本只提醒一次、查不到静默）。
+    const updateTimer = setTimeout(() => {
+      void checkForUpdate(this.opts.dataDir, { timeoutMs: 8000 }).then((text) => {
+        if (!text) return;
+        void this.host?.pushEvent({
+          type: 'bili-video-pro.interaction',
+          source: this.id,
+          ts: nowIso(this.opts.timezone),
+          origin: 'internal',
+          text,
+          senderKey: 'bili-video-pro:notify',
+          meta: { kind: 'update' },
+        }, { trigger: 'flush' });
+      });
+    }, 30_000);
+    updateTimer.unref?.();
   }
 
   /** Opens the browser window on the bilibili home page; `by` names who asked, for the event the other side gets. */
@@ -408,16 +426,22 @@ export class BiliVideoProWorld implements World {
         this.justFinishedAt = nowMs;
         this.justFinishedBvid = doneBvid;
         this.stopObserving();
-        // 刹停本视频（或连播已切则停新视频）：看完流程的第一动作永远是"停"，杜绝自动连播继续播。
-        void this.browser.pause().catch(() => {});
         // 陪看看完的也算"看过"——记进自看的已看账本，下次自看不再挑同一条。
         if (this.currentBvid) this.selfWatch?.markTogetherWatched(this.currentBvid, this.video?.title ?? '');
         this.mode = 'browsing';
-        // 看完主动开口，但**不写死话术**——固定文案就是话术壳（他会抓）。事件里只给素材，
-        // 措辞和感想由桌宠现场自己组织。串条防线：只有确认 pb 还是本视频才带新视频的时长。
         const title = this.video?.title ?? '';
         const tail = this.subtitles.length ? this.subtitles.slice(-1)[0]?.content?.trim() ?? '' : '';
         const dur = sameVideo ? (pb.duration || ownDur) : ownDur;
+        // 2026-12-06（连播有人需要）：stopAtEnd=false 时不刹停、不拦连播——自然跳下一个，
+        // 每个视频看完只推一条轻量状态（不推 flush 大事件，连播链一路看下去也不刷屏）。
+        if (this.cfg.playback?.stopAtEnd === false) {
+          this.pushState(`[视频] 《${title}》看完了(${fmt(dur)})，连播继续。`);
+          return;
+        }
+        // 看完刹停（默认）：停在本条片尾/新视频开头，主动问要不要换一个。
+        void this.browser.pause().catch(() => {});
+        // 看完主动开口，但**不写死话术**——固定文案就是话术壳（他会抓）。事件里只给素材，
+        // 措辞和感想由桌宠现场自己组织。串条防线：只有确认 pb 还是本视频才带新视频的时长。
         this.pushState(`[视频] 《${title}》看完了(${fmt(dur)})。`);
         void this.host?.pushEvent({
           type: 'bili-video-pro.interaction',
@@ -1437,6 +1461,10 @@ export class BiliVideoProWorld implements World {
 
   /** 分享一个视频：评论 + 在桌面上说一句。两件事可以分开做。 */
   private async shareVideo(a: Args): Promise<ToolOutcome> {
+    // 2026-12-08：查评论历史——回复旧 @ 前先看自己评过什么，避免重复评论。
+    if (a.action === 'history') {
+      return { text: this.share?.commentHistory(Number(a.limit) || 20) ?? '分享模块没初始化。' }
+    }
     const bvid = String(a.bvid ?? '').trim();
     const text = String(a.text ?? '').trim();
     if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) return { text: 'BV 号看起来不对。' };

@@ -26,6 +26,11 @@ export interface BiliVideoProConfigSection extends WorldSection {
   playback: {
     /** Playback not advancing this long while not paused is reported as a stall. */
     stallSec: number;
+    /**
+     * 2026-12-06：看完刹停开关。true（默认）= 视频看完停住并推"要不要换一个"；
+     * false = 不拦连播，自然播完自然跳下一个，每个视频看完只推一条轻量状态。
+     */
+    stopAtEnd: boolean;
   };
   observe: {
     /** Shortest gap between two observation frames; a longer model round stretches it. */
@@ -192,7 +197,7 @@ export interface BiliVideoProConfigSection extends WorldSection {
 export const BILI_VIDEO_PRO_DEFAULTS: BiliVideoProConfigSection = {
   enabled: false,
   browser: { executableFile: '', profileDir: '', cdpUrl: '', windowWidth: 1280, windowHeight: 720, windowLeft: 0, windowTop: 0, uposHost: '' },
-  playback: { stallSec: 6 },
+  playback: { stallSec: 6, stopAtEnd: true },
   observe: {
     minIntervalSec: 5,
     frameDensity: 0.8,
@@ -412,6 +417,7 @@ export const BILI_VIDEO_PRO_WATCH_OVERLAY_GROUP: ConfigGroup = {
       [`${K}.danmaku.maxPerScene`]: { type: 'integer', title: '每张引用弹幕数', minimum: 0, maximum: 60, 'x-hot': HOT },
       [`${K}.subtitle.enabled`]: { type: 'boolean', title: '附字幕', 'x-hot': HOT, description: '有 CC 或 AI 字幕时写进观察帧。' },
       [`${K}.playback.stallSec`]: { type: 'number', title: '卡住判定', minimum: 2, maximum: 60, 'x-suffix': 's', 'x-hot': HOT, description: '播放没推进超过这么久就投一条卡住事件。' },
+      [`${K}.playback.stopAtEnd`]: { type: 'boolean', title: '看完停住问换不换', 'x-hot': HOT, description: '开（默认）：视频看完立刻停住，桌宠主动问要不要换一个。关：不拦自动连播，自然跳下一个，每个视频看完只推一条轻量状态。' },
     },
   },
 }

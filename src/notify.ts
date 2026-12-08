@@ -32,7 +32,7 @@ interface Cursor {
   dm: Record<string, number>
 }
 
-const CURSOR_CAP = 100
+const CURSOR_CAP = 500
 
 function hash(s: string): string {
   return createHash('sha1').update(s).digest('hex').slice(0, 16)
@@ -86,6 +86,9 @@ export class Notifier {
           const fp = hash(`${it.kind}|${it.who}|${it.when}|${it.text}`)
           if (this.cursor.seen.includes(fp)) continue
           this.cursor.seen.push(fp)
+          // 2026-12-08（主人抓的重复推送）：指纹立刻落盘——原来只在 pending>0 时 save，
+          // 推送抛错或进程重启就丢指纹，同一条旧评论反复推。宁可漏推不可重推。
+          this.save()
           pending.push({
             kind: it.kind === 'at' ? 'at' : 'reply',
             who: it.who,
@@ -132,6 +135,18 @@ export class Notifier {
     return pending.length
   }
 
+  /** 2026-12-08（主人提的缺口）：通知里要说清这条互动是多久以前的——
+   *  小汐曾回复了一条很久以前的 @ 评论却不知道它是什么时候的。 */
+  private ago(when: number): string {
+    if (!when) return '时间不明'
+    const diff = Date.now() / 1000 - when
+    if (diff < 60) return '刚刚'
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`
+    if (diff < 7 * 86400) return `${Math.floor(diff / 86400)} 天前`
+    return new Date(when * 1000).toISOString().slice(0, 10)
+  }
+
   /** 推一条 interaction 事件。文案强引导：大概率回复、逐条回完，小概率无意义可跳过。 */
   private async pushOne(m: {
     kind: 'reply' | 'at' | 'dm'; who?: string; when: number; text: string;
@@ -140,10 +155,15 @@ export class Notifier {
     const label = m.kind === 'dm' ? '私信' : m.kind === 'at' ? '@ 了你' : '回了你'
     const from = m.kind === 'dm' ? `UID ${m.talkerId}` : (m.who ?? '有人')
     const where = m.title ? `《${String(m.title).slice(0, 40)}》` : ''
+    const when = m.when ? `（${this.ago(m.when)}）` : ''
+    const oldHint = m.when && Date.now() / 1000 - m.when > 86400
+      ? '这条是很久以前的了——先想想现在回还合不合适，不合适就不回。'
+      : ''
     const link = m.link ? `\n回去看：${m.link}` : m.kind === 'dm' ? `\n回他：bvp_dm {action:"send", talkerId:${m.talkerId}, text:"..."}` : ''
     // 多条时明确告知总数和序号，要求一条条分别回，不许合并成一条或只挑一条。
     const batch = total > 1 ? `\n【这批一共 ${total} 条互动，这是第 ${index} 条——每一条都要单独回，别只回一条就完，也别把几条合成一句。】` : ''
-    const text = `有人${label}：${from}${where}——「${String(m.text).slice(0, 120)}」${link}${batch}` +
+    const text = `有人${label}${when}：${from}${where}——「${String(m.text).slice(0, 120)}」${link}${batch}` +
+      (oldHint ? `\n${oldHint}` : '') +
       '\n（这是别人专门找你说的，大概率要回一句：视频下的回 bvp_share 评论，私信用 bvp_dm 回。**一条对应一条地回**，只有广告、纯表情、明显没意义的才可跳过——别当没看见。）'
     await this.deps.push({
       type: 'bili-video-pro.interaction',

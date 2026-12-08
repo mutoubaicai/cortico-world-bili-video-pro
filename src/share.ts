@@ -69,6 +69,8 @@ interface ShareState {
    */
   threads?: Record<string, { who: string; count: number }>
   replied?: string[]
+  /** 2026-12-08：评论历史（她评过什么）——跨天保留，避免回复旧 @ 时重复评论。 */
+  history?: Array<{ bvid: string; text: string; at: number; reply?: boolean }>
 }
 
 export class Share {
@@ -90,11 +92,11 @@ export class Share {
       if (raw.day !== this.today()) {
         // 2026-12-02：跨天清每日计数/已评列表；pending 和回复线程保留——
         // 昨天请示的评论可能今天主人才批准，对话线程也可能跨天继续。
-        return { day: this.today(), comments: 0, done: [], pending: raw.pending ?? {}, threads: raw.threads ?? {}, replied: raw.replied ?? [] }
+        return { day: this.today(), comments: 0, done: [], pending: raw.pending ?? {}, threads: raw.threads ?? {}, replied: raw.replied ?? [], history: raw.history ?? [] }
       }
       return { done: [], pending: {}, ...raw }
     } catch {
-      return { day: this.today(), comments: 0, done: [], pending: {} }
+      return { day: this.today(), comments: 0, done: [], pending: {}, history: [] }
     }
   }
 
@@ -111,6 +113,14 @@ export class Share {
   /** 当前评论档位。off=不评论；free=自由（觉得有意思才评）；must=每条必评。 */
   commentMode(): 'off' | 'free' | 'must' {
     return this.deps.cfg.share.commentMode ?? 'free'
+  }
+
+  /** 2026-12-08：她评论过什么（最近 N 条，跨天保留）——回复旧 @ 前查一眼避免重复。 */
+  commentHistory(limit = 20): string {
+    const h = (this.state.history ?? []).slice(0, Math.max(1, Math.min(100, limit)))
+    if (!h.length) return '还没有评过任何评论的记录。'
+    return `你评论过 ${this.state.history?.length ?? 0} 条（最近 ${h.length} 条）：\n` +
+      h.map((x) => `- ${new Date(x.at).toISOString().slice(0, 16).replace('T', ' ')}${x.reply ? '（回复）' : ''} 《${x.bvid}》：${x.text.slice(0, 80)}`).join('\n')
   }
 
   /** 这个视频今天评过没有（含待批）。同一视频永远最多一条——硬闸，不靠模型自觉。 */
@@ -317,6 +327,10 @@ export class Share {
       data?: { rpid?: number; reply?: { content?: { members?: Array<{ mid?: string }> } } }
     }
     if (j.code === 0) {
+      // 2026-12-08：记评论历史（她评过什么）——回复旧 @ 前可查，避免重复评论。
+      const h = this.state.history ?? []
+      h.unshift({ bvid, text: trimmed, at: Date.now(), ...(root ? { reply: true } : {}) })
+      this.state.history = h.slice(0, 200)
       // 只有自主评论计入每日上限/每视频一条；回复别人的不计。
       if (!root) this.markDone(bvid)
       this.deps.ev({

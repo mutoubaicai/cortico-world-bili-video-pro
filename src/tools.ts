@@ -40,6 +40,8 @@ export const BILI_VIDEO_PRO_TOOL_DECLS: readonly Decl[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        action: { type: 'string', enum: ['comment', 'history'], description: '默认 comment=发评论；history=查自己评过什么（回复旧 @ 前先查避免重复），此时 bvid/text 不用填' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'action=history 时查最近几条，默认 20' },
         bvid: { type: 'string', description: '要分享的 BV 号' },
         text: { type: 'string', description: '评论正文，一两句口语，别带链接' },
         root: { type: 'integer', minimum: 1, description: '要回复的评论的 rpid（bvp_comments/bvp_inbox 回执里有）——给了就是回复那条，不是自己发一条新评论' },
@@ -50,7 +52,7 @@ export const BILI_VIDEO_PRO_TOOL_DECLS: readonly Decl[] = [
         comment: { type: 'boolean', description: '是否发评论，默认 true' },
         tell: { type: 'boolean', description: '是否桌面提示，默认 true' },
       },
-      required: ['bvid', 'text'],
+      required: [],
     },
   },
   {
