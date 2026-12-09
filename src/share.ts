@@ -53,6 +53,8 @@ export interface ShareDeps {
   log: { info: (m: string, o?: unknown) => void; warn: (m: string, o?: unknown) => void }
   /** 巡检日志：只记步骤、状态码和结果，不记评论正文。 */
   ev: (f: LogFields) => void
+  /** 本地时区（评论历史的时间按它显示；缺省用 Asia/Shanghai）。 */
+  timezone?: string
 }
 
 interface ShareState {
@@ -119,8 +121,18 @@ export class Share {
   commentHistory(limit = 20): string {
     const h = (this.state.history ?? []).slice(0, Math.max(1, Math.min(100, limit)))
     if (!h.length) return '还没有评过任何评论的记录。'
+    const tz = this.deps.timezone || 'Asia/Shanghai'
+    const fmtTime = (ms: number): string => {
+      try {
+        const p = new Intl.DateTimeFormat('sv-SE', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date(ms))
+        const g = (t: string) => p.find((x) => x.type === t)?.value ?? '00'
+        return `${g('year')}-${g('month')}-${g('day')} ${g('hour')}:${g('minute')}`
+      } catch {
+        return new Date(ms).toISOString().slice(0, 16).replace('T', ' ') // 时区非法时退回 UTC
+      }
+    }
     return `你评论过 ${this.state.history?.length ?? 0} 条（最近 ${h.length} 条）：\n` +
-      h.map((x) => `- ${new Date(x.at).toISOString().slice(0, 16).replace('T', ' ')}${x.reply ? '（回复）' : ''} 《${x.bvid}》：${x.text.slice(0, 80)}`).join('\n')
+      h.map((x) => `- ${fmtTime(x.at)}${x.reply ? '（回复）' : ''} 《${x.bvid}》：${x.text.slice(0, 80)}`).join('\n')
   }
 
   /** 这个视频今天评过没有（含待批）。同一视频永远最多一条——硬闸，不靠模型自觉。 */
@@ -151,15 +163,30 @@ export class Share {
     return Object.entries(this.state.pending ?? {}).map(([bvid, text]) => ({ bvid, text }))
   }
 
-  /** 主人批准：取出待发内容并标记，返回要发的文本；没登记过返回 null。 */
+  /** 主人批准：取出待发内容并标记，返回要发的文本；没登记过返回 null。
+   *  2026-12-08 修（用户实测卡死）：回复评论的 pending key 是 `BV…#replyN`，
+   *  而面板回执让人复制的就是这个串——approve 必须支持它，同时兼容纯 BV 前缀匹配。 */
   approve(bvid: string): string | null {
     const pend = this.state.pending
     if (!pend) return null
-    const text = pend[bvid]
-    if (!text) return null
-    delete pend[bvid]
-    this.save()
-    return text
+    const key = bvid.trim()
+    // 精确命中
+    if (pend[key]) {
+      const text = pend[key]
+      delete pend[key]
+      this.save()
+      return text
+    }
+    // 前缀模糊：给纯 BV 时匹配 `BV…#replyN`（该视频只有一条待批才唯一）
+    const hits = Object.keys(pend).filter((k) => k.startsWith(key))
+    if (hits.length === 1) {
+      const text = pend[hits[0]!]
+      delete pend[hits[0]!]
+      this.save()
+      return text
+    }
+    if (hits.length > 1) return null // 多条同视频待批：让主人用完整 key（list 里有）
+    return null
   }
 
   /**

@@ -23,6 +23,8 @@ export interface NotifyDeps {
   timeoutMs: number
   ev: (f: LogFields) => void
   push: (event: Record<string, unknown>) => Promise<void>
+  /** 2026-12-08：用户自定义的回复写法提示词（replyStyleHint），附加到引导里；空=用默认。 */
+  styleHint?: string
 }
 
 interface Cursor {
@@ -164,6 +166,7 @@ export class Notifier {
     const batch = total > 1 ? `\n【这批一共 ${total} 条互动，这是第 ${index} 条——每一条都要单独回，别只回一条就完，也别把几条合成一句。】` : ''
     const text = `有人${label}${when}：${from}${where}——「${String(m.text).slice(0, 120)}」${link}${batch}` +
       (oldHint ? `\n${oldHint}` : '') +
+      // 2026-12-09（主人定）：回复按鱼自己的喜好写，不加写法提示词——styleHint 只给自主评论用。
       '\n（这是别人专门找你说的，大概率要回一句：视频下的回 bvp_share 评论，私信用 bvp_dm 回。**一条对应一条地回**，只有广告、纯表情、明显没意义的才可跳过——别当没看见。）'
     await this.deps.push({
       type: 'bili-video-pro.interaction',

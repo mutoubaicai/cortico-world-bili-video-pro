@@ -185,6 +185,7 @@ export class BiliVideoProWorld implements World {
       cookie: () => this.jar.header(),
       log: host.log,
       ev: (f) => this.ev(f),
+      timezone: this.opts.timezone,
     });
     this.startError = null;
     await this.refreshIdentity();
@@ -200,6 +201,7 @@ export class BiliVideoProWorld implements World {
         timeoutMs: clampInt(this.cfg.inbox?.timeoutMs, 15000, 2000, 60000),
         ev: (f) => this.ev(f),
         push: async (event) => { await host.pushEvent(event as any, { trigger: 'flush' }); },
+        styleHint: this.cfg.share?.replyStyleHint,
       });
       this.notifyTimer = setInterval(() => { void this.notifier?.run(); }, minutes * 60_000);
       this.notifyTimer.unref?.();
@@ -1298,7 +1300,9 @@ export class BiliVideoProWorld implements World {
       return { text: `待主人批准的评论 ${pending.length} 条：\n${lines.join('\n')}\n\n同意就 bvp_approve { action:"approve", bvid }，拒绝用 action:"reject"。` };
     }
     const bvid = String(args.bvid ?? '').trim();
-    if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) return { text: '[bvp_approve] 要给我 bvid（先 action:"list" 看看有哪几条）', failed: true };
+    // 2026-12-08 修（用户实测）：pending key 可能是 `BV…#replyN`——面板让人复制的就是它，
+    // 校验不能再只认纯 BV。approve/reject 都交给 share.approve 的前缀匹配处理。
+    if (!/^(BV[0-9A-Za-z]{10})(#reply\d+)?$/.test(bvid) && !/^[0-9A-Za-z#]+$/.test(bvid)) return { text: '[bvp_approve] bvid 格式不对（先 action:"list" 看看有哪几条，复制那行的标识）', failed: true };
     if (action === 'reject') {
       const dropped = this.share?.approve(bvid) ?? null;
       if (dropped === null) return { text: `没有 ${bvid} 的待批评论。` };
@@ -1400,6 +1404,11 @@ export class BiliVideoProWorld implements World {
       'bilibiliVideo.state': this.stateLine(),
       'bilibiliVideo.intervalSec': String(this.cfg.observe.minIntervalSec),
       'bilibiliVideo.stallSec': String(this.cfg.playback.stallSec),
+      // 2026-12-09：用户自定义的评论写法提示词——只给自主评论（觉得有意思才评的那条）用，
+      // 回复别人的评论按鱼自己的喜好、不套提示词（主人定的边界）。空时输出占位说明的替代句。
+      'bilibiliVideo.replyStyleHint': this.cfg.share?.replyStyleHint?.trim()
+        ? `主人的写法喜好：${this.cfg.share.replyStyleHint.trim()}`
+        : '（主人没有特别要求写法——按你自己的喜好写。）',
     };
   }
 

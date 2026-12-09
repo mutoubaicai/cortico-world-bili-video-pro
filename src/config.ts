@@ -131,6 +131,8 @@ export interface BiliVideoProConfigSection extends WorldSection {
      * 超限后鱼会向主人吐槽（措辞自己发挥），主人同意才再回。
      */
     replyMaxPerUser: number;
+    /** 2026-12-08：评论/回复的写法提示词（用户自定义）——附加到互动通知的引导里，留空用默认。 */
+    replyStyleHint: string;
     /** 每天最多评论几条；0 = 不限。同一视频永远最多一条（硬闸，与这里无关）。 */
     dailyComments: number;
     /**
@@ -228,7 +230,7 @@ export const BILI_VIDEO_PRO_DEFAULTS: BiliVideoProConfigSection = {
   },
 
   owner: { uid: '' },
-  share: { enabled: true, commentMode: 'free', replyMode: 'free', replyMaxPerUser: 3, dailyComments: 0, commentMatch: '', commentAskOwner: false, mentionOwner: true },
+  share: { enabled: true, commentMode: 'free', replyMode: 'free', replyMaxPerUser: 3, replyStyleHint: '', dailyComments: 0, commentMatch: '', commentAskOwner: false, mentionOwner: true },
   readPage: {
     enabled: true, maxChars: 8000, timeoutMs: 20000, useLogin: false,
     media: 'none', maxImages: 3, maxImageBytes: 2 * 1024 * 1024,
@@ -260,6 +262,7 @@ export const BILI_VIDEO_PRO_CONFIG_GROUP: ConfigGroup = {
       [`${K}.share.commentAskOwner`]: { type: 'boolean', title: '评论前先请示主人', 'x-hot': HOT, description: '开时鱼想评论（含回复评论）先推事件说明（看了什么/哪里有意思/想评什么），主人 bvp_approve 同意后才真正发。' },
       [`${K}.share.replyMode`]: { type: 'string', enum: ['off', 'free', 'must'], title: '回复评论档位', 'x-hot': HOT, description: '不回复任何评论 / 自由选择是否回复（默认）/ 每条都必须回复。只管互动回复，不管自主评论。' },
       [`${K}.share.replyMaxPerUser`]: { type: 'integer', title: '同一人最多回复几次', minimum: 0, maximum: 20, 'x-suffix': '次', 'x-hot': HOT, description: '同一个来回对话线程最多回复几次，默认 3；0 = 不限。超限后鱼会向主人吐槽问要不要回。' },
+      [`${K}.share.replyStyleHint`]: { type: 'string', title: '回复写法提示词', 'x-hot': HOT, description: '用户自定义：怎么写评论/回复的喜好（如「多用感想、别总结、别车轱辘话」）。留空用默认引导。会附在互动通知里。' },
       [`${K}.share.mentionOwner`]: { type: 'boolean', title: '评论时 @ 主人', 'x-hot': HOT, description: '仅在「允许分享」开着且上面 UID 非空时生效。' },
       [`${K}.inbox.notify`]: { type: 'boolean', title: '新回复/私信主动提醒', 'x-hot': HOT, description: '关（默认）= 不轮询不推事件，想看自己 bvp_inbox / bvp_dm 查；开 = 按下面的间隔轮询并推提醒。' },
       [`${K}.inbox.notifyMinutes`]: { type: 'integer', title: '新回复/私信提醒间隔', minimum: 5, maximum: 10, 'x-suffix': '分钟', 'x-hot': HOT, description: '每隔多久去查一次有没有新回复或私信，有就马上提醒桌宠去回。5-10 分钟之间，太勤容易被 B 站限流。' },
